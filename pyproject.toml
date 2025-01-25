@@ -1,0 +1,11 @@
+[project]
+name = "doyaji"
+version = "0.1.0"
+description = "Doyaji the capitalist pig"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "black>=24.10.0",
+    "matplotlib>=3.10.0",
+    "yfinance>=0.2.52",
+]
