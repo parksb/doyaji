@@ -4,6 +4,9 @@ class HashDict[V]:
     def __init__(self):
         self.d = {}
 
+    def is_empty(self):
+        return len(self.d) == 0
+
     def __getitem__(self, k: str | V):
         return self.d[hash(k)]
 

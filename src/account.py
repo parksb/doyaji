@@ -1,6 +1,7 @@
 import unittest
 
 from hashdict import HashDict
+from market import Market
 from stock import Stock
 
 
@@ -24,11 +25,17 @@ class Account:
         self.balance = balance
         self.stocks = HashDict()
 
-    def evaluate(self, market):
-        total = self.balance
+    def evaluate(self, market: Market, date: str):
+        ret = 0
         for stock in self.stocks.values():
-            total += market.price(stock) * stock.quantity
-        return total
+            market_stock = market.stock(stock.ticker, date)
+            if market_stock is not None:
+                stock_price = market_stock.close
+                ret += stock_price * stock.quantity
+        return ret
+
+    def deposit(self, amount: float):
+        self.balance += amount
 
     def buy(self, ticker: str, price: float, quantity: int):
         if price * quantity > self.balance:
