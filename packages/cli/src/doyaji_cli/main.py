@@ -33,6 +33,9 @@ _VALIDATION_CODES = frozenset(
         "INVALID_CONFIG",
         "INVALID_STRATEGY",
         "INVALID_PROXY",
+        "INVALID_SWEEP",
+        "INVALID_STEP",
+        "SWEEP_TOO_LARGE",
         "CONFIG_NOT_FOUND",
         "STRATEGY_FILE_NOT_FOUND",
         "STRATEGY_SYMBOL_NOT_FOUND",
@@ -205,6 +208,76 @@ def compare(
             dry_run=dry_run,
             no_color=no_color,
             quiet=quiet,
+        ),
+        as_json=json_output,
+        verbose=verbose,
+    )
+
+
+@app.command
+def sweep(
+    assets: str,
+    *,
+    step: int = 10,
+    rebalances: str = "quarterly",
+    sort: Literal["sharpe", "cagr", "twrr", "calmar", "mdd", "volatility"] = "sharpe",
+    top: int = 10,
+    max_combos: int = 500,
+    start: str | None = None,
+    end: str | None = None,
+    capital: float | None = None,
+    fee_bps: float | None = None,
+    slippage_bps: float | None = None,
+    integer: bool = False,
+    monthly_add: float | None = None,
+    benchmark: str | None = None,
+    currency: str | None = None,
+    real: bool = False,
+    fx_ticker: str | None = None,
+    cpi_ticker: str = "FRED:CPIAUCSL",
+    csv_dir: Path | None = None,
+    proxy: tuple[str, ...] = (),
+    rolling: str | None = None,
+    include: str | None = None,
+    plot: bool = False,
+    html: Path | None = None,
+    json_output: Annotated[bool, Parameter(name="--json")] = False,
+    offline: bool = False,
+    refresh: bool = False,
+    no_color: bool = False,
+    verbose: Annotated[bool, Parameter(name=["--verbose", "-v"])] = False,
+) -> None:
+    """Sweep simplex weight grids and rebalance schedules on shared price data."""
+    _execute_guarded(
+        lambda: _sweep_impl(
+            assets,
+            step=step,
+            rebalances=rebalances,
+            sort=sort,
+            top=top,
+            max_combos=max_combos,
+            start=start,
+            end=end,
+            capital=capital,
+            fee_bps=fee_bps,
+            slippage_bps=slippage_bps,
+            integer=integer,
+            monthly_add=monthly_add,
+            benchmark=benchmark,
+            currency=currency,
+            real=real,
+            fx_ticker=fx_ticker,
+            cpi_ticker=cpi_ticker,
+            csv_dir=csv_dir,
+            proxy=proxy,
+            rolling=rolling,
+            include=include,
+            plot=plot,
+            html=html,
+            json_output=json_output,
+            offline=offline,
+            refresh=refresh,
+            no_color=no_color,
         ),
         as_json=json_output,
         verbose=verbose,
@@ -499,6 +572,102 @@ def _compare_impl(
         cpi_ticker=cpi_ticker,
         csv_dir=csv_dir,
         rolling_years=rolling_years,
+        offline=offline,
+        refresh=refresh,
+    )
+    emit_comparison(
+        comparison,
+        as_json=json_output,
+        include_series=include_series,
+        include_trades=include_trades,
+        no_color=no_color,
+        plot=plot,
+        html_path=html,
+    )
+
+
+def _sweep_impl(
+    assets: str,
+    *,
+    step: int,
+    rebalances: str,
+    sort: Literal["sharpe", "cagr", "twrr", "calmar", "mdd", "volatility"],
+    top: int,
+    max_combos: int,
+    start: str | None,
+    end: str | None,
+    capital: float | None,
+    fee_bps: float | None,
+    slippage_bps: float | None,
+    integer: bool,
+    monthly_add: float | None,
+    benchmark: str | None,
+    currency: str | None,
+    real: bool,
+    fx_ticker: str | None,
+    cpi_ticker: str,
+    csv_dir: Path | None,
+    proxy: tuple[str, ...],
+    rolling: str | None,
+    include: str | None,
+    plot: bool,
+    html: Path | None,
+    json_output: bool,
+    offline: bool,
+    refresh: bool,
+    no_color: bool,
+) -> None:
+    from doyaji.backtest import sweep as run_sweep
+    from doyaji.models import Cadence, Contribution, DoyajiError, Rebalance
+    from doyaji_cli.render import emit_comparison
+    from doyaji_cli.spec import (
+        parse_date,
+        parse_include,
+        parse_proxies,
+        parse_rolling,
+        parse_tickers,
+    )
+
+    ticker_list = parse_tickers(assets)
+    try:
+        rebal_list = [
+            Rebalance(part.strip().lower()) for part in rebalances.split(",") if part.strip()
+        ]
+    except ValueError as err:
+        raise DoyajiError(
+            "INVALID_SWEEP",
+            f"Invalid rebalance value in '{rebalances}'.",
+            hint="Use comma-separated values from: none, monthly, quarterly, yearly.",
+        ) from err
+
+    contribution = (
+        Contribution(amount=monthly_add, cadence=Cadence.MONTHLY)
+        if monthly_add is not None and monthly_add != 0
+        else None
+    )
+    include_series, include_trades = parse_include(include)
+    comparison = run_sweep(
+        ticker_list,
+        step=step,
+        rebalances=rebal_list,
+        sort_by=sort,
+        top=top,
+        max_combos=max_combos,
+        proxies=parse_proxies(proxy) or None,
+        start=parse_date(start),
+        end=parse_date(end),
+        initial_capital=capital,
+        fractional=False if integer else None,
+        fee_bps=fee_bps,
+        slippage_bps=slippage_bps,
+        contribution=contribution,
+        benchmark=benchmark,
+        currency=currency,
+        real=real,
+        fx_ticker=fx_ticker,
+        cpi_ticker=cpi_ticker,
+        csv_dir=csv_dir,
+        rolling_years=parse_rolling(rolling),
         offline=offline,
         refresh=refresh,
     )

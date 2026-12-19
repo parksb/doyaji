@@ -295,3 +295,31 @@ def test_cli_runs_composite_toml(tmp_path: Path) -> None:
     data = json.loads(res.stdout)
     assert data["name"] == "multi_account"
     assert data["final_equity"] > 100_000.0
+
+
+def test_cli_sweep_ranks_allocations_offline(tmp_path: Path) -> None:
+    _seed_cache(tmp_path)
+
+    res = _run_cli(
+        [
+            "sweep",
+            "VOO,VGIT",
+            "--step",
+            "20",
+            "--sort",
+            "cagr",
+            "--top",
+            "3",
+            "--start",
+            "2020-01-02",
+            "--end",
+            "2023-12-29",
+            "--offline",
+            "--json",
+        ],
+        cache_dir=tmp_path,
+    )
+    assert res.returncode == 0, res.stderr
+    data = json.loads(res.stdout)
+    assert len(data["results"]) == 3
+    assert data["results"][0]["name"] == "VOO:100"

@@ -23,6 +23,9 @@ uv run doyaji compare \
 # Long-horizon backtest with proxy stitching, KRW conversion, CPI deflation, and HTML report
 uv sync --all-packages --extra charts
 uv run doyaji run portfolios/all_weather.toml --currency KRW --real --rolling 3,5 --plot --html report.html
+
+# Sweep weight grid and rank top portfolios in one call
+uv run doyaji sweep VOO,VGIT --step 10 --start 2015-01-01 --benchmark SPY --sort sharpe --top 5
 ```
 
 ## Python Library API

@@ -21,6 +21,9 @@ uv run doyaji compare \
   ./examples/halloween.py:Halloween \
   --start 2018-07-01 --benchmark SPY --rolling 3,5 --json
 
+# Sweep weight grid on one shared price matrix and rank top N
+uv run doyaji sweep VOO,VGIT --step 10 --start 2015-01-01 --sort sharpe --top 5 --json
+
 # Validate config or inspect JSON schemas without downloading data
 uv run doyaji run ./portfolios/all_weather.toml --dry-run --json
 uv run doyaji schema portfolio

@@ -172,3 +172,26 @@ def test_composite_combines_independent_and_rebalanced_sleeves() -> None:
     )
     assert res_reb.net_contributed > 10_000.0
     assert res_reb.final_equity > res_reb.net_contributed
+
+
+def test_sweep_generates_simplex_grid_and_ranks_results() -> None:
+    frame = _synthetic_frame(300)
+    comparison = doyaji.sweep(
+        ["VOO", "VGIT"],
+        step=25,
+        rebalances=("quarterly", "yearly"),
+        sort_by="cagr",
+        top=3,
+        prices=frame,
+    )
+
+    assert len(comparison.results) == 3
+    cagrs = [r.summary.cagr for r in comparison.results]
+    assert cagrs == sorted(cagrs, reverse=True)
+    assert comparison.results[0].name.startswith("VOO:100@")
+
+
+def test_sweep_guards_excessive_combinations() -> None:
+    with pytest.raises(doyaji.DoyajiError) as exc_info:
+        doyaji.sweep(["A", "B", "C", "D"], step=5, max_combos=50)
+    assert exc_info.value.code == "SWEEP_TOO_LARGE"

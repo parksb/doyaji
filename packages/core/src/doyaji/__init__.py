@@ -1,5 +1,5 @@
 from doyaji.account import Account
-from doyaji.backtest import compare, run
+from doyaji.backtest import compare, run, sweep
 from doyaji.data import (
     CacheEntry,
     CsvProvider,
@@ -72,4 +72,5 @@ __all__ = [
     "run",
     "schema_for",
     "summarize",
+    "sweep",
 ]

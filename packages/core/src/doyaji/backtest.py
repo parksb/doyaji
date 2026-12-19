@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import datetime
+import math
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -17,6 +19,7 @@ from doyaji.models import (
     DoyajiError,
     PortfolioSpec,
     PriceFrame,
+    Rebalance,
     Result,
     SeriesPoint,
     Trade,
@@ -191,6 +194,119 @@ def compare(
         real=real,
         benchmark=resolved_benchmark,
         results=results,
+    )
+
+
+type SortMetric = Literal["sharpe", "cagr", "twrr", "calmar", "mdd", "volatility"]
+
+
+def sweep(
+    tickers: Sequence[str],
+    *,
+    step: int = 10,
+    rebalances: Sequence[Rebalance | str] = (Rebalance.QUARTERLY,),
+    sort_by: SortMetric = "sharpe",
+    top: int | None = 10,
+    max_combos: int = 500,
+    prices: PriceFrame | None = None,
+    proxies: Mapping[str, Sequence[str]] | None = None,
+    start: datetime.date | None = None,
+    end: datetime.date | None = None,
+    initial_capital: float | None = None,
+    fractional: bool | None = None,
+    fee_bps: float | None = None,
+    slippage_bps: float | None = None,
+    contribution: Contribution | None = None,
+    benchmark: str | None = None,
+    currency: str | None = None,
+    real: bool = False,
+    fx_ticker: str | None = None,
+    cpi_ticker: str = "FRED:CPIAUCSL",
+    rolling_years: Sequence[int] = (),
+    risk_free_rate: float = 0.0,
+    provider: Provider | None = None,
+    csv_dir: Path | None = None,
+    offline: bool = False,
+    refresh: bool = False,
+    cache_path: Path | None = None,
+) -> Comparison:
+    """Sweep simplex weight allocations and rebalancing schedules on one shared price matrix."""
+    cleaned = _merge_tickers(tickers, ())
+    if len(cleaned) < 2:
+        raise DoyajiError(
+            "INVALID_SWEEP",
+            "sweep requires at least two tickers.",
+            hint="Pass comma-separated tickers, e.g. VOO,VGIT or VOO,VGIT,GLD.",
+        )
+    if step <= 0 or step > 100 or 100 % step != 0:
+        raise DoyajiError(
+            "INVALID_STEP",
+            f"step must be a positive divisor of 100 (got {step}).",
+            hint="Use values such as 5, 10, 20, or 25.",
+        )
+
+    rebal_list = tuple(Rebalance(r) for r in rebalances)
+    if not rebal_list:
+        raise DoyajiError("INVALID_SWEEP", "At least one rebalance schedule is required.")
+
+    units = 100 // step
+    total_combos = math.comb(units + len(cleaned) - 1, len(cleaned) - 1) * len(rebal_list)
+    if total_combos > max_combos:
+        raise DoyajiError(
+            "SWEEP_TOO_LARGE",
+            f"Sweep would generate {total_combos} combinations (limit {max_combos}).",
+            hint="Increase --step, reduce tickers, or raise --max-combos.",
+        )
+
+    scenarios: dict[str, ScenarioInput] = {}
+    multi_rebal = len(rebal_list) > 1
+    for counts in _simplex_tuples(len(cleaned), units):
+        weights = {
+            cleaned[i]: (counts[i] * step) / 100.0 for i in range(len(cleaned)) if counts[i] > 0
+        }
+        base_label = ",".join(f"{t}:{round(w * 100):g}" for t, w in weights.items())
+        for rebal in rebal_list:
+            label = f"{base_label}@{rebal.value}" if multi_rebal else base_label
+            scenarios[label] = Allocation(weights, rebalance=rebal, name=label)
+
+    comparison = compare(
+        scenarios,
+        prices=prices,
+        tickers=cleaned,
+        proxies=proxies,
+        start=start,
+        end=end,
+        initial_capital=initial_capital,
+        fractional=fractional,
+        fee_bps=fee_bps,
+        slippage_bps=slippage_bps,
+        contribution=contribution,
+        benchmark=benchmark,
+        currency=currency,
+        real=real,
+        fx_ticker=fx_ticker,
+        cpi_ticker=cpi_ticker,
+        rolling_years=rolling_years,
+        risk_free_rate=risk_free_rate,
+        provider=provider,
+        csv_dir=csv_dir,
+        offline=offline,
+        refresh=refresh,
+        cache_path=cache_path,
+    )
+
+    ranked = sorted(comparison.results, key=lambda r: _sort_key(r, sort_by))
+    if top is not None and top > 0:
+        ranked = ranked[:top]
+
+    return Comparison(
+        start=comparison.start,
+        end=comparison.end,
+        days=comparison.days,
+        currency=comparison.currency,
+        real=comparison.real,
+        benchmark=comparison.benchmark,
+        results=ranked,
     )
 
 
@@ -703,3 +819,25 @@ def _norm_opt(value: str | None) -> str | None:
         return None
     cleaned = value.strip().upper()
     return cleaned or None
+
+
+def _simplex_tuples(n: int, total: int) -> list[tuple[int, ...]]:
+    if n == 1:
+        return [(total,)]
+    combos: list[tuple[int, ...]] = []
+    for head in range(total, -1, -1):
+        for tail in _simplex_tuples(n - 1, total - head):
+            combos.append((head, *tail))
+    return combos
+
+
+def _sort_key(result: Result, metric: SortMetric) -> tuple[int, float]:
+    s = result.summary
+    if metric == "volatility":
+        return (0, s.volatility)
+    if metric == "mdd":
+        return (0, -s.mdd.depth)
+    if metric == "calmar":
+        return (1, 0.0) if s.calmar is None else (0, -s.calmar)
+    value = getattr(s, metric)
+    return (0, -float(value))
