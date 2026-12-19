@@ -1,0 +1,123 @@
+import sys
+from collections.abc import Mapping
+from datetime import date, timedelta
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from doyaji.data import cache_status, clear_cache, load
+from doyaji.models import DoyajiError
+
+
+class FakeProvider:
+    def __init__(self, store: dict[str, dict[date, float]]) -> None:
+        self.store = store
+        self.calls: list[tuple[str, date, date]] = []
+
+    def fetch(self, ticker: str, start: date, end: date) -> Mapping[date, float]:
+        self.calls.append((ticker, start, end))
+        return {d: p for d, p in self.store.get(ticker, {}).items() if start <= d <= end}
+
+
+def _daily_series(start: date, count: int, base: float, step: float) -> dict[date, float]:
+    return {start + timedelta(days=i): base + i * step for i in range(count)}
+
+
+def test_load_caches_incrementally_and_avoids_refetch(tmp_path: Path) -> None:
+    cache_db = tmp_path / "prices.db"
+    provider = FakeProvider({"VOO": _daily_series(date(2024, 1, 1), 15, 100.0, 1.0)})
+
+    frame1 = load(
+        ["VOO"], date(2024, 1, 3), date(2024, 1, 10), provider=provider, cache_path=cache_db
+    )
+    assert len(frame1) == 8
+    assert len(provider.calls) == 1
+
+    frame2 = load(
+        ["VOO"], date(2024, 1, 3), date(2024, 1, 10), provider=provider, cache_path=cache_db
+    )
+    assert np.array_equal(frame1.prices, frame2.prices)
+    assert len(provider.calls) == 1
+
+    frame3 = load(
+        ["VOO"], date(2024, 1, 1), date(2024, 1, 12), provider=provider, cache_path=cache_db
+    )
+    assert len(frame3) == 12
+    assert provider.calls[1:] == [
+        ("VOO", date(2024, 1, 1), date(2024, 1, 2)),
+        ("VOO", date(2024, 1, 11), date(2024, 1, 12)),
+    ]
+
+
+def test_load_forward_fills_holidays_and_trims_to_common_start(tmp_path: Path) -> None:
+    cache_db = tmp_path / "prices.db"
+    provider = FakeProvider(
+        {
+            "US": {
+                date(2024, 1, 2): 100.0,
+                date(2024, 1, 3): 102.0,
+                date(2024, 1, 4): 104.0,
+            },
+            "KR": {
+                date(2024, 1, 3): 50.0,
+                date(2024, 1, 5): 55.0,
+            },
+        }
+    )
+
+    frame = load(
+        ["US", "KR"],
+        date(2024, 1, 1),
+        date(2024, 1, 6),
+        provider=provider,
+        cache_path=cache_db,
+    )
+
+    assert frame.dates == (date(2024, 1, 3), date(2024, 1, 4), date(2024, 1, 5))
+    assert frame.series("US").tolist() == [102.0, 104.0, 104.0]
+    assert frame.series("KR").tolist() == [50.0, 50.0, 55.0]
+
+
+def test_offline_raises_structured_error_on_cache_miss(tmp_path: Path) -> None:
+    cache_db = tmp_path / "prices.db"
+
+    with pytest.raises(DoyajiError) as exc_info:
+        load(["VOO"], date(2024, 1, 1), date(2024, 1, 10), offline=True, cache_path=cache_db)
+
+    assert exc_info.value.code == "CACHE_MISS"
+    assert exc_info.value.hint is not None
+
+
+def test_cache_status_and_clear_cache(tmp_path: Path) -> None:
+    cache_db = tmp_path / "prices.db"
+    provider = FakeProvider(
+        {
+            "VOO": _daily_series(date(2024, 1, 1), 5, 100.0, 1.0),
+            "VGIT": _daily_series(date(2024, 1, 1), 5, 50.0, 0.5),
+        }
+    )
+    load(
+        ["VOO", "VGIT"], date(2024, 1, 1), date(2024, 1, 5), provider=provider, cache_path=cache_db
+    )
+
+    entries = cache_status(cache_db)
+    assert [e.ticker for e in entries] == ["VGIT", "VOO"]
+    assert all(e.rows == 5 for e in entries)
+
+    deleted = clear_cache(["VOO"], cache_path=cache_db)
+    assert deleted == 5
+    assert [e.ticker for e in cache_status(cache_db)] == ["VGIT"]
+
+    assert clear_cache(cache_path=cache_db) == 5
+    assert cache_status(cache_db) == []
+
+
+def test_cache_hit_does_not_import_yfinance_or_pandas(tmp_path: Path) -> None:
+    cache_db = tmp_path / "prices.db"
+    provider = FakeProvider({"VOO": _daily_series(date(2024, 1, 1), 5, 100.0, 1.0)})
+    load(["VOO"], date(2024, 1, 1), date(2024, 1, 5), provider=provider, cache_path=cache_db)
+
+    load(["VOO"], date(2024, 1, 1), date(2024, 1, 5), offline=True, cache_path=cache_db)
+    assert "yfinance" not in sys.modules
+    assert "pandas" not in sys.modules
