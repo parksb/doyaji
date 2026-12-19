@@ -340,30 +340,28 @@ def _render_plain_table(
 
 
 def _build_main_charts_html(comparison: Comparison, go: Any, subplots: Any) -> str:
-    fig = subplots.make_subplots(
-        rows=3,
+    equity_fig = subplots.make_subplots(
+        rows=2,
         cols=1,
-        shared_xaxes=False,
-        vertical_spacing=0.09,
+        shared_xaxes=True,
+        vertical_spacing=0.11,
         subplot_titles=(
             "Cumulative Growth (NAV, Base = 1,000)",
             "Underwater Drawdown (%)",
-            "Calendar-Year TWRR (%)",
         ),
     )
 
-    years = sorted({y for r in comparison.results for y in r.summary.yearly})
     for res in comparison.results:
         dates = [p.date.isoformat() for p in res.series]
         navs = [p.nav for p in res.series]
         dds = [p.drawdown * 100.0 for p in res.series]
 
-        fig.add_trace(
+        equity_fig.add_trace(
             go.Scatter(x=dates, y=navs, mode="lines", name=res.name, legendgroup=res.name),
             row=1,
             col=1,
         )
-        fig.add_trace(
+        equity_fig.add_trace(
             go.Scatter(
                 x=dates,
                 y=dds,
@@ -376,33 +374,20 @@ def _build_main_charts_html(comparison: Comparison, go: Any, subplots: Any) -> s
             row=2,
             col=1,
         )
-        fig.add_trace(
-            go.Bar(
-                x=years,
-                y=[res.summary.yearly.get(y, 0.0) * 100.0 for y in years],
-                name=res.name,
-                legendgroup=res.name,
-                showlegend=False,
-            ),
-            row=3,
-            col=1,
-        )
 
-    fig.update_layout(
-        height=980,
+    equity_fig.update_layout(
+        height=640,
         template="plotly_white",
         hovermode="x unified",
-        barmode="group",
-        margin={"l": 56, "r": 32, "t": 84, "b": 48},
+        margin={"l": 56, "r": 32, "t": 44, "b": 84},
         updatemenus=[
             {
                 "type": "buttons",
                 "direction": "right",
                 "x": 0.0,
                 "xanchor": "left",
-                "y": 1.055,
-                "yanchor": "bottom",
-                "pad": {"r": 8, "t": 0, "b": 4},
+                "y": -0.10,
+                "yanchor": "top",
                 "buttons": [
                     {
                         "label": "Linear",
@@ -418,7 +403,29 @@ def _build_main_charts_html(comparison: Comparison, go: Any, subplots: Any) -> s
             }
         ],
     )
-    return str(fig.to_html(include_plotlyjs="cdn", full_html=False))
+
+    years = sorted({y for r in comparison.results for y in r.summary.yearly})
+    yearly_fig = go.Figure()
+    for res in comparison.results:
+        yearly_fig.add_trace(
+            go.Bar(
+                x=years,
+                y=[res.summary.yearly.get(y, 0.0) * 100.0 for y in years],
+                name=res.name,
+            )
+        )
+    yearly_fig.update_layout(
+        title="Calendar-Year TWRR (%)",
+        height=340,
+        template="plotly_white",
+        hovermode="x unified",
+        barmode="group",
+        margin={"l": 56, "r": 32, "t": 48, "b": 40},
+    )
+
+    equity_html = str(equity_fig.to_html(include_plotlyjs="cdn", full_html=False))
+    yearly_html = str(yearly_fig.to_html(include_plotlyjs=False, full_html=False))
+    return equity_html + yearly_html
 
 
 def _build_monthly_heatmaps_html(comparison: Comparison, go: Any) -> str:
