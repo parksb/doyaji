@@ -400,7 +400,7 @@ def _run_impl(
 ) -> None:
     from doyaji.backtest import run as run_backtest
     from doyaji.models import Rebalance
-    from doyaji_cli.render import emit_json, emit_result
+    from doyaji_cli.render import as_comparison, emit_json, emit_result
     from doyaji_cli.spec import (
         parse_date,
         parse_include,
@@ -460,6 +460,11 @@ def _run_impl(
         offline=offline,
         refresh=refresh,
     )
+    if html is not None:
+        from doyaji_cli.report import write_html_report
+
+        write_html_report(as_comparison(result), html)
+
     emit_result(
         result,
         as_json=json_output,
@@ -467,7 +472,6 @@ def _run_impl(
         include_trades=include_trades,
         no_color=no_color,
         plot=plot,
-        html_path=html,
     )
 
 
@@ -575,6 +579,11 @@ def _compare_impl(
         offline=offline,
         refresh=refresh,
     )
+    if html is not None:
+        from doyaji_cli.report import write_html_report
+
+        write_html_report(comparison, html)
+
     emit_comparison(
         comparison,
         as_json=json_output,
@@ -582,7 +591,6 @@ def _compare_impl(
         include_trades=include_trades,
         no_color=no_color,
         plot=plot,
-        html_path=html,
     )
 
 
@@ -671,6 +679,11 @@ def _sweep_impl(
         offline=offline,
         refresh=refresh,
     )
+    if html is not None:
+        from doyaji_cli.report import write_html_report
+
+        write_html_report(comparison, html)
+
     emit_comparison(
         comparison,
         as_json=json_output,
@@ -678,7 +691,6 @@ def _sweep_impl(
         include_trades=include_trades,
         no_color=no_color,
         plot=plot,
-        html_path=html,
     )
 
 
