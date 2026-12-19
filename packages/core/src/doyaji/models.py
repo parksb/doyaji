@@ -139,6 +139,20 @@ class RollingStats(msgspec.Struct, frozen=True):
     loss_prob: float
 
 
+class ExecutionStats(msgspec.Struct, frozen=True):
+    """Strategy configuration and trading activity metadata for reproducibility."""
+
+    trade_count: int
+    total_fees: float
+    annual_turnover: float
+    fee_bps: float
+    slippage_bps: float
+    fractional: bool
+    rebalance: str | None = None
+    drift_band: float | None = None
+    target_weights: dict[str, float] = msgspec.field(default_factory=dict)
+
+
 class Summary(msgspec.Struct, frozen=True):
     total_return: float
     cagr: float
@@ -150,9 +164,21 @@ class Summary(msgspec.Struct, frozen=True):
     sharpe: float
     sortino: float
     calmar: float | None = None
+    var_95: float = 0.0
+    cvar_95: float = 0.0
+    monthly_win_rate: float = 0.0
+    best_month: float | None = None
+    worst_month: float | None = None
+    best_year: float | None = None
+    worst_year: float | None = None
     beta: float | None = None
     correlation: float | None = None
+    alpha: float | None = None
+    tracking_error: float | None = None
+    information_ratio: float | None = None
+    top_drawdowns: list[Drawdown] = msgspec.field(default_factory=list)
     yearly: dict[str, float] = msgspec.field(default_factory=dict)
+    monthly: dict[str, float] = msgspec.field(default_factory=dict)
     rolling: dict[str, RollingStats] = msgspec.field(default_factory=dict)
 
 
@@ -177,6 +203,8 @@ class Result(msgspec.Struct, frozen=True):
     summary: Summary
     real: bool = False
     benchmark: str | None = None
+    execution: ExecutionStats | None = None
+    correlations: dict[str, dict[str, float]] = msgspec.field(default_factory=dict)
     provenance: dict[str, list[str]] = msgspec.field(default_factory=dict)
     warnings: list[str] = msgspec.field(default_factory=list)
     series: list[SeriesPoint] = msgspec.field(default_factory=list)
@@ -227,6 +255,7 @@ class Comparison(msgspec.Struct, frozen=True):
     results: list[Result]
     real: bool = False
     benchmark: str | None = None
+    correlations: dict[str, dict[str, float]] = msgspec.field(default_factory=dict)
 
     def compact(self, *, include_series: bool = False, include_trades: bool = False) -> Comparison:
         """Return a token-efficient copy of all compared results."""

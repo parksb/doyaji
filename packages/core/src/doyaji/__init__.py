@@ -11,7 +11,7 @@ from doyaji.data import (
     default_cache_path,
     load,
 )
-from doyaji.metrics import summarize
+from doyaji.metrics import asset_correlations, summarize
 from doyaji.models import (
     Cadence,
     Cashflow,
@@ -19,6 +19,7 @@ from doyaji.models import (
     Contribution,
     DoyajiError,
     Drawdown,
+    ExecutionStats,
     PortfolioSpec,
     Position,
     PriceFrame,
@@ -47,6 +48,7 @@ __all__ = [
     "CsvProvider",
     "DoyajiError",
     "Drawdown",
+    "ExecutionStats",
     "FdrProvider",
     "FredProvider",
     "PortfolioSpec",
@@ -63,6 +65,7 @@ __all__ = [
     "WeightFn",
     "__version__",
     "adapt",
+    "asset_correlations",
     "buy_and_hold",
     "cache_status",
     "clear_cache",

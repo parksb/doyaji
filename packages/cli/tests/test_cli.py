@@ -76,7 +76,7 @@ def test_cli_run_and_compare_json_compact_offline(tmp_path: Path) -> None:
     assert payload["series"] == []
     assert payload["trades"] == []
     assert "3y" in payload["summary"]["rolling"]
-    assert len(res.stdout) < 2500
+    assert len(res.stdout) < 5000
 
     cmp_res = _run_cli(
         [

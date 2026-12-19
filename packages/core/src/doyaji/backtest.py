@@ -11,12 +11,13 @@ from numpy.typing import NDArray
 
 from doyaji.account import Account
 from doyaji.data import Provider, load
-from doyaji.metrics import compute_drawdown_series, compute_nav, summarize
+from doyaji.metrics import asset_correlations, compute_drawdown_series, compute_nav, summarize
 from doyaji.models import (
     Cashflow,
     Comparison,
     Contribution,
     DoyajiError,
+    ExecutionStats,
     PortfolioSpec,
     PriceFrame,
     Rebalance,
@@ -186,6 +187,9 @@ def compare(
         for cfg in configs
     ]
 
+    asset_tickers = _asset_only_tickers(frame.tickers, active_fx, active_cpi)
+    corr_matrix = asset_correlations(frame, asset_tickers)
+
     return Comparison(
         start=frame.dates[0],
         end=frame.dates[-1],
@@ -193,6 +197,7 @@ def compare(
         currency=resolved_currency,
         real=real,
         benchmark=resolved_benchmark,
+        correlations=corr_matrix,
         results=results,
     )
 
@@ -306,6 +311,7 @@ def sweep(
         currency=comparison.currency,
         real=comparison.real,
         benchmark=comparison.benchmark,
+        correlations=comparison.correlations,
         results=ranked,
     )
 
@@ -530,6 +536,9 @@ def _simulate(
 
     net_contributed = scaled_initial + sum(cf.amount for cf in scaled_cashflows)
     provenance = {k: list(v) for k, v in frame.provenance.items()}
+    execution = _execution_stats(cfg, trades, equity, frame.dates)
+    asset_tickers = _asset_only_tickers(frame.tickers, fx_ticker, cpi_ticker)
+    corr_matrix = asset_correlations(frame, asset_tickers)
 
     return Result(
         name=cfg.name,
@@ -542,6 +551,8 @@ def _simulate(
         final_equity=float(scaled_equity[-1]),
         net_contributed=float(net_contributed),
         benchmark=active_benchmark,
+        execution=execution,
+        correlations=corr_matrix,
         summary=summary,
         provenance=provenance,
         series=series,
@@ -841,3 +852,54 @@ def _sort_key(result: Result, metric: SortMetric) -> tuple[int, float]:
         return (1, 0.0) if s.calmar is None else (0, -s.calmar)
     value = getattr(s, metric)
     return (0, -float(value))
+
+
+def _execution_stats(
+    cfg: _RunConfig,
+    trades: Sequence[Trade],
+    equity: NDArray[np.float64],
+    dates: Sequence[datetime.date],
+) -> ExecutionStats:
+    total_days = (dates[-1] - dates[0]).days
+    years = total_days / 365.0 if total_days > 0 else 0.0
+    mean_equity = float(np.mean(equity)) if len(equity) > 0 else 0.0
+    first_day = dates[0]
+
+    rebal_notional = sum(t.shares * t.price for t in trades if t.date > first_day)
+    annual_turnover = (
+        float((rebal_notional / 2.0) / mean_equity / years)
+        if years > 0 and mean_equity > 0
+        else 0.0
+    )
+
+    rebal: str | None = None
+    drift: float | None = None
+    target_weights: dict[str, float] = {}
+    if isinstance(cfg.strategy, Allocation):
+        rebal = cfg.strategy.rebalance.value
+        drift = cfg.strategy.drift_band
+        target_weights = dict(cfg.strategy.weights)
+    elif isinstance(cfg.strategy, Composite):
+        rebal = cfg.strategy.rebalance.value
+        target_weights = dict(cfg.strategy.weights)
+
+    return ExecutionStats(
+        trade_count=len(trades),
+        total_fees=float(sum(t.fee for t in trades)),
+        annual_turnover=annual_turnover,
+        fee_bps=cfg.fee_bps,
+        slippage_bps=cfg.slippage_bps,
+        fractional=cfg.fractional,
+        rebalance=rebal,
+        drift_band=drift,
+        target_weights=target_weights,
+    )
+
+
+def _asset_only_tickers(
+    frame_tickers: Sequence[str],
+    fx_ticker: str | None,
+    cpi_ticker: str | None,
+) -> tuple[str, ...]:
+    excluded = {t for t in (fx_ticker, cpi_ticker) if t}
+    return tuple(t for t in frame_tickers if t not in excluded)

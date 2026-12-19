@@ -9,7 +9,7 @@ import numpy as np
 import pyxirr
 from numpy.typing import NDArray
 
-from doyaji.models import Cashflow, Drawdown, RollingStats, Summary
+from doyaji.models import Cashflow, Drawdown, PriceFrame, RollingStats, Summary
 
 _TRADING_DAYS_PER_YEAR = 252.0
 
@@ -48,6 +48,28 @@ def compute_drawdown_series(nav: NDArray[np.float64]) -> NDArray[np.float64]:
     return np.where(peaks > 0, nav / peaks - 1.0, 0.0)
 
 
+def asset_correlations(
+    frame: PriceFrame,
+    tickers: Sequence[str],
+) -> dict[str, dict[str, float]]:
+    """Compute pairwise daily return correlations across the specified tickers."""
+    valid = [t for t in tickers if t in frame.tickers]
+    if len(valid) < 2 or len(frame) < 3:
+        return {}
+
+    returns = np.column_stack([_daily_returns(frame.series(t)) for t in valid])
+    corr_matrix = np.corrcoef(returns, rowvar=False)
+    result: dict[str, dict[str, float]] = {}
+
+    for i, row_ticker in enumerate(valid):
+        row_map: dict[str, float] = {}
+        for j, col_ticker in enumerate(valid):
+            val = float(corr_matrix[i, j])
+            row_map[col_ticker] = 0.0 if not math.isfinite(val) else round(val, 4)
+        result[row_ticker] = row_map
+    return result
+
+
 def summarize(
     dates: Sequence[datetime.date],
     equity: NDArray[np.float64],
@@ -59,7 +81,7 @@ def summarize(
     risk_free_rate: float = 0.0,
     rolling_years: Sequence[int] = (),
 ) -> Summary:
-    """Compute portfolio return, risk, benchmark, calendar-year, and rolling metrics."""
+    """Compute full return, risk, drawdown, tail, monthly, benchmark, and rolling metrics."""
     active_nav = compute_nav(dates, equity, cashflows) if nav is None else nav
     total_days = (dates[-1] - dates[0]).days
 
@@ -68,17 +90,31 @@ def summarize(
     cagr = _annualize(active_nav[-1] / active_nav[0], total_days) if active_nav[0] > 0 else 0.0
     xirr = _compute_xirr(dates[0], dates[-1], initial_capital, float(equity[-1]), cashflows)
     dietz = _modified_dietz(dates[0], dates[-1], initial_capital, float(equity[-1]), cashflows)
-    mdd = _max_drawdown(dates, active_nav)
+
+    top_dds = _top_drawdowns(dates, active_nav, limit=5)
+    mdd = top_dds[0] if top_dds else Drawdown(depth=0.0, peak=dates[0], trough=dates[0])
 
     daily_returns = _daily_returns(active_nav)
     volatility = _annualized_volatility(daily_returns)
     sharpe = _sharpe_ratio(daily_returns, volatility, risk_free_rate)
     sortino = _sortino_ratio(daily_returns, risk_free_rate)
     calmar = (cagr / abs(mdd.depth)) if mdd.depth < 0 else None
+    var_95, cvar_95 = _tail_risk(daily_returns)
 
-    beta, correlation = _benchmark_stats(daily_returns, benchmark_prices)
+    beta, correlation, alpha, tracking_error, info_ratio = _benchmark_stats(
+        daily_returns,
+        benchmark_prices,
+        risk_free_rate=risk_free_rate,
+    )
     yearly = _yearly_twrr(dates, active_nav)
+    monthly = _monthly_twrr(dates, active_nav)
     rolling = _rolling_stats(dates, active_nav, rolling_years)
+
+    month_vals = list(monthly.values())
+    year_vals = list(yearly.values())
+    monthly_win_rate = (
+        sum(1 for v in month_vals if v > 0.0) / len(month_vals) if month_vals else 0.0
+    )
 
     return Summary(
         total_return=total_return,
@@ -91,9 +127,21 @@ def summarize(
         sharpe=sharpe,
         sortino=sortino,
         calmar=calmar,
+        var_95=var_95,
+        cvar_95=cvar_95,
+        monthly_win_rate=monthly_win_rate,
+        best_month=max(month_vals) if month_vals else None,
+        worst_month=min(month_vals) if month_vals else None,
+        best_year=max(year_vals) if year_vals else None,
+        worst_year=min(year_vals) if year_vals else None,
         beta=beta,
         correlation=correlation,
+        alpha=alpha,
+        tracking_error=tracking_error,
+        information_ratio=info_ratio,
+        top_drawdowns=top_dds,
         yearly=yearly,
+        monthly=monthly,
         rolling=rolling,
     )
 
@@ -171,22 +219,54 @@ def _modified_dietz(
     return float(profit / avg_capital)
 
 
-def _max_drawdown(dates: Sequence[datetime.date], nav: NDArray[np.float64]) -> Drawdown:
-    dd = compute_drawdown_series(nav)
-    trough_idx = int(np.argmin(dd))
-    peak_idx = int(np.argmax(nav[: trough_idx + 1]))
-    peak_val = float(nav[peak_idx])
+def _top_drawdowns(
+    dates: Sequence[datetime.date],
+    nav: NDArray[np.float64],
+    *,
+    limit: int = 5,
+) -> list[Drawdown]:
+    n = len(nav)
+    if n == 0:
+        return []
 
-    recovery: datetime.date | None = None
-    recovery_days: int | None = None
-    for idx in range(trough_idx + 1, len(nav)):
-        if nav[idx] >= peak_val:
-            recovery = dates[idx]
-            recovery_days = (recovery - dates[peak_idx]).days
-            break
+    episodes: list[Drawdown] = []
+    peak_idx = 0
+    trough_idx = 0
+    in_drawdown = False
 
+    for i in range(1, n):
+        if nav[i] >= nav[peak_idx]:
+            if in_drawdown and nav[trough_idx] < nav[peak_idx]:
+                episodes.append(_build_drawdown(dates, nav, peak_idx, trough_idx, recovery_idx=i))
+            peak_idx = i
+            trough_idx = i
+            in_drawdown = False
+        elif nav[i] < nav[trough_idx]:
+            trough_idx = i
+            in_drawdown = True
+        else:
+            in_drawdown = True
+
+    if in_drawdown and nav[trough_idx] < nav[peak_idx]:
+        episodes.append(_build_drawdown(dates, nav, peak_idx, trough_idx, recovery_idx=None))
+
+    episodes.sort(key=lambda d: d.depth)
+    return episodes[:limit]
+
+
+def _build_drawdown(
+    dates: Sequence[datetime.date],
+    nav: NDArray[np.float64],
+    peak_idx: int,
+    trough_idx: int,
+    *,
+    recovery_idx: int | None,
+) -> Drawdown:
+    depth = float(nav[trough_idx] / nav[peak_idx] - 1.0) if nav[peak_idx] > 0 else 0.0
+    recovery = dates[recovery_idx] if recovery_idx is not None else None
+    recovery_days = (recovery - dates[peak_idx]).days if recovery is not None else None
     return Drawdown(
-        depth=float(dd[trough_idx]),
+        depth=depth,
         peak=dates[peak_idx],
         trough=dates[trough_idx],
         recovery=recovery,
@@ -230,27 +310,47 @@ def _sortino_ratio(returns: NDArray[np.float64], risk_free_rate: float) -> float
     return float((ann_mean - risk_free_rate) / downside_dev)
 
 
+def _tail_risk(returns: NDArray[np.float64]) -> tuple[float, float]:
+    if len(returns) < 2:
+        return 0.0, 0.0
+    var_95 = float(np.percentile(returns, 5))
+    tail = returns[returns <= var_95]
+    cvar_95 = float(np.mean(tail)) if len(tail) > 0 else var_95
+    return var_95, cvar_95
+
+
 def _benchmark_stats(
     portfolio_returns: NDArray[np.float64],
     benchmark_prices: NDArray[np.float64] | None,
-) -> tuple[float | None, float | None]:
+    *,
+    risk_free_rate: float,
+) -> tuple[float | None, float | None, float | None, float | None, float | None]:
     if benchmark_prices is None or len(portfolio_returns) < 2:
-        return None, None
+        return None, None, None, None, None
 
     bench_returns = _daily_returns(benchmark_prices)
     if len(bench_returns) != len(portfolio_returns):
-        return None, None
+        return None, None, None, None, None
 
     bench_var = float(np.var(bench_returns, ddof=1))
     port_std = float(np.std(portfolio_returns, ddof=1))
     bench_std = math.sqrt(bench_var) if bench_var > 0 else 0.0
     if bench_var <= 0 or port_std <= 0 or bench_std <= 0:
-        return None, None
+        return None, None, None, None, None
 
     cov = float(np.cov(portfolio_returns, bench_returns, ddof=1)[0, 1])
     beta = cov / bench_var
     corr = cov / (port_std * bench_std)
-    return float(beta), float(corr)
+
+    ann_port = float(np.mean(portfolio_returns) * _TRADING_DAYS_PER_YEAR)
+    ann_bench = float(np.mean(bench_returns) * _TRADING_DAYS_PER_YEAR)
+    alpha = (ann_port - risk_free_rate) - beta * (ann_bench - risk_free_rate)
+
+    active = portfolio_returns - bench_returns
+    te = float(np.std(active, ddof=1) * math.sqrt(_TRADING_DAYS_PER_YEAR))
+    info_ratio = float((ann_port - ann_bench) / te) if te > 0 else None
+
+    return float(beta), float(corr), float(alpha), float(te), info_ratio
 
 
 def _yearly_twrr(
@@ -271,6 +371,26 @@ def _yearly_twrr(
         yearly[str(year)] = (end_nav / prev_nav - 1.0) if prev_nav > 0 else 0.0
         prev_nav = end_nav
     return yearly
+
+
+def _monthly_twrr(
+    dates: Sequence[datetime.date],
+    nav: NDArray[np.float64],
+) -> dict[str, float]:
+    if len(dates) == 0:
+        return {}
+
+    month_end_idx: dict[tuple[int, int], int] = {}
+    for idx, day in enumerate(dates):
+        month_end_idx[(day.year, day.month)] = idx
+
+    monthly: dict[str, float] = {}
+    prev_nav = float(nav[0])
+    for year, month in sorted(month_end_idx):
+        end_nav = float(nav[month_end_idx[(year, month)]])
+        monthly[f"{year:04d}-{month:02d}"] = (end_nav / prev_nav - 1.0) if prev_nav > 0 else 0.0
+        prev_nav = end_nav
+    return monthly
 
 
 def _rolling_stats(

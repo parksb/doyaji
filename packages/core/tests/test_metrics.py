@@ -71,4 +71,33 @@ def test_benchmark_beta_and_correlation_identity() -> None:
 
     assert summary.beta == pytest.approx(0.5, abs=1e-6)
     assert summary.correlation == pytest.approx(1.0, abs=1e-6)
+    assert summary.alpha is not None
+    assert summary.tracking_error is not None and summary.tracking_error > 0
     assert compute_nav(dates, port, ())[-1] == pytest.approx(1000.0 * port[-1] / port[0])
+
+
+def test_top_drawdowns_tail_risk_and_monthly_chaining() -> None:
+    start = date(2023, 1, 2)
+    n = 365
+    dates = tuple(start + timedelta(days=i) for i in range(n))
+    osc = 1.0 + 0.015 * np.sin(np.arange(n, dtype=np.float64) / 3.0)
+    nav = np.linspace(1000.0, 1300.0, n, dtype=np.float64) * osc
+    nav[30:55] *= 0.88
+    nav[140:180] *= 0.78
+    nav[260:280] *= 0.94
+
+    summary = summarize(dates, nav, 1000.0, ())
+
+    assert len(summary.top_drawdowns) >= 3
+    depths = [d.depth for d in summary.top_drawdowns]
+    assert depths == sorted(depths)
+    assert summary.top_drawdowns[0] == summary.mdd
+    assert summary.var_95 < 0
+    assert summary.cvar_95 <= summary.var_95
+    assert 0.0 <= summary.monthly_win_rate <= 1.0
+    assert summary.best_month is not None and summary.worst_month is not None
+
+    chained = 1.0
+    for ret in summary.monthly.values():
+        chained *= 1.0 + ret
+    assert chained - 1.0 == pytest.approx(summary.twrr)

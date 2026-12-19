@@ -42,6 +42,11 @@ def test_run_portfolio_spec_with_dca_and_benchmark() -> None:
     assert result.summary.beta is not None
     assert result.summary.xirr is not None
     assert "1y" in result.summary.rolling
+    assert result.execution is not None
+    assert result.execution.rebalance == "quarterly"
+    assert result.execution.target_weights == {"VOO": 0.6, "VGIT": 0.4}
+    assert result.execution.annual_turnover > 0.0
+    assert "VOO" in result.correlations and "VGIT" in result.correlations["VOO"]
 
 
 def test_context_enforces_look_ahead_guard_and_read_only_history() -> None:
