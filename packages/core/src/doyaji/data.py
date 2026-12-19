@@ -366,12 +366,27 @@ def _ensure_cached(
             hint="Run without --offline or update cache with `doyaji cache update`.",
         )
 
+    fetched_counts: list[tuple[date, date, int]] = []
     for gap_start, gap_end in missing:
         fetched = provider.fetch(ticker, gap_start, gap_end)
         _upsert_prices(conn, ticker, fetched)
+        fetched_counts.append((gap_start, gap_end, len(fetched)))
+
+    total_fetched = sum(count for _, _, count in fetched_counts)
+    if row is None and total_fetched == 0:
+        return
 
     new_start = start if row is None or refresh else min(start, date.fromisoformat(row[0]))
-    new_end = end if row is None or refresh else max(end, date.fromisoformat(row[1]))
+    if row is None or refresh:
+        new_end = end
+    else:
+        prev_end = date.fromisoformat(row[1])
+        forward_failed = any(
+            g_start > prev_end and (g_end - g_start).days > 7 and count == 0
+            for g_start, g_end, count in fetched_counts
+        )
+        new_end = prev_end if forward_failed else max(end, prev_end)
+
     conn.execute(
         """
         INSERT INTO coverage (ticker, covered_start, covered_end)

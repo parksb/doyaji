@@ -197,3 +197,22 @@ def test_csv_provider_loads_fred_and_standard_csv_files(tmp_path: Path) -> None:
     assert frame.dates == (date(2024, 1, 2), date(2024, 1, 3))
     assert frame.series("VOO").tolist() == [101.0, 105.0]
     assert frame.series("FRED:CPIAUCSL").tolist() == [300.0, 306.0]
+
+
+def test_empty_fetch_does_not_poison_cache_coverage(tmp_path: Path) -> None:
+    cache_db = tmp_path / "prices.db"
+    failing = FakeProvider({})
+    with pytest.raises(DoyajiError) as exc_info:
+        load(["VOO"], date(2024, 1, 1), date(2024, 1, 5), provider=failing, cache_path=cache_db)
+    assert exc_info.value.code == "NO_PRICE_DATA"
+
+    healthy = FakeProvider({"VOO": _daily_series(date(2024, 1, 1), 5, 100.0, 1.0)})
+    frame = load(
+        ["VOO"],
+        date(2024, 1, 1),
+        date(2024, 1, 5),
+        provider=healthy,
+        cache_path=cache_db,
+    )
+    assert len(frame) == 5
+    assert len(healthy.calls) == 1
