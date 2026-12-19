@@ -278,7 +278,10 @@ def _render_rolling_section(comparison: Comparison, *, use_rich: bool) -> None:
 
 
 def _rolling_rows(comparison: Comparison) -> list[tuple[str, ...]]:
-    keys = sorted({k for r in comparison.results for k in r.summary.rolling})
+    keys = sorted(
+        {k for r in comparison.results for k in r.summary.rolling},
+        key=lambda k: int(k[:-1]) if k.endswith("y") and k[:-1].isdigit() else 0,
+    )
     rows: list[tuple[str, ...]] = []
     for res in comparison.results:
         for key in keys:
@@ -390,15 +393,16 @@ def _build_main_charts_html(comparison: Comparison, go: Any, subplots: Any) -> s
         template="plotly_white",
         hovermode="x unified",
         barmode="group",
-        margin={"l": 56, "r": 32, "t": 72, "b": 48},
+        margin={"l": 56, "r": 32, "t": 84, "b": 48},
         updatemenus=[
             {
                 "type": "buttons",
                 "direction": "right",
-                "x": 1.0,
-                "xanchor": "right",
-                "y": 1.06,
-                "yanchor": "top",
+                "x": 0.0,
+                "xanchor": "left",
+                "y": 1.055,
+                "yanchor": "bottom",
+                "pad": {"r": 8, "t": 0, "b": 4},
                 "buttons": [
                     {
                         "label": "Linear",
