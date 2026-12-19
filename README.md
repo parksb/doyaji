@@ -5,6 +5,21 @@ A fast, Pythonic multi-asset portfolio and strategy backtesting toolkit structur
 - **`doyaji-core`** (`packages/core`, `import doyaji`): Headless NumPy + SQLite WAL backtesting engine with pluggable strategies, look-ahead protection, and institutional performance metrics (`TWRR`, `CAGR`, `XIRR`, `Modified Dietz`, `MDD`, `Sharpe`, `Sortino`, `Calmar`, `beta`/`correlation`, rolling N-year risk).
 - **`doyaji-cli`** (`packages/cli`, `doyaji`): Fast, `clig.dev`-compliant CLI built for both humans and AI agents (compact `--json` summaries, single-call multi-strategy `compare`, `schema`, `--offline`, `--dry-run`).
 
+## Installation
+
+```bash
+# Homebrew (macOS — includes charts)
+brew install parksb/x/doyaji
+
+# Python CLI via uv
+uv tool install doyaji-cli
+# or with interactive HTML/terminal charts
+uv tool install "doyaji-cli[charts]"
+
+# Python library only (headless core)
+uv add doyaji-core
+```
+
 ## Quickstart
 
 ```bash

@@ -1,13 +1,32 @@
 [project]
 name = "doyaji-cli"
 version = "0.2.0"
-description = "Fast, agent-friendly CLI for doyaji backtesting"
+description = "Fast, scriptable backtesting CLI for portfolios and Python strategies"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "parksb" }]
 requires-python = ">=3.13"
+keywords = ["backtesting", "cli", "finance", "portfolio", "quantitative"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Office/Business :: Financial :: Investment",
+]
 dependencies = [
     "cyclopts>=3.12.0",
-    "doyaji-core",
+    "doyaji-core>=0.2.0",
     "rich>=14.0.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/parksb/doyaji"
+Repository = "https://github.com/parksb/doyaji"
+Issues = "https://github.com/parksb/doyaji/issues"
 
 [project.optional-dependencies]
 charts = [
