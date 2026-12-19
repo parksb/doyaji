@@ -35,6 +35,8 @@ uv run doyaji cache update VOO VGIT SPY --start 2015-01-01 --json
 
 - `--offline`: Cache-only mode (fast, sandbox-safe; returns `CACHE_MISS` JSON error on stderr if missing).
 - `--rebalance none|monthly|quarterly|yearly`, `--drift-band 0.05`, `--monthly-add 1000`, `--fee-bps 5`, `--integer`.
+- `--proxy GLDM=GLD,GC=F`, `--currency KRW`, `--real` (US CPI via `FRED:CPIAUCSL`), `--csv-dir ./data`.
+- `--plot` (terminal chart) and `--html report.html` (standalone interactive report; requires `--extra charts`).
 - `--normalize`: Auto-normalize inline/TOML weights to sum to `1.0`.
 - `--include series,trades`: Opt in to full daily equity/NAV arrays or trade logs (omit to save tokens).
 - Exit codes: `0` success, `1` runtime/cache error, `2` usage/validation error. Errors go to `stderr` as `{"error": {"code", "message", "hint"}}` in `--json` mode.

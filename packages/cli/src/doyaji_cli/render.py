@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import html
+import importlib
 import os
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import msgspec
@@ -34,24 +37,31 @@ def emit_result(
     include_series: bool = False,
     include_trades: bool = False,
     no_color: bool = False,
+    plot: bool = False,
+    html_path: Path | None = None,
 ) -> None:
-    """Render a single backtest Result to stdout."""
+    """Render a single backtest Result to stdout and optional chart/HTML outputs."""
+    comparison = Comparison(
+        start=result.start,
+        end=result.end,
+        days=result.days,
+        currency=result.currency,
+        real=result.real,
+        benchmark=result.benchmark,
+        results=[result],
+    )
+    if html_path is not None:
+        write_html_report(comparison, html_path)
+
     if as_json:
         emit_json(result.compact(include_series=include_series, include_trades=include_trades))
         return
 
     emit_comparison(
-        Comparison(
-            start=result.start,
-            end=result.end,
-            days=result.days,
-            currency=result.currency,
-            real=result.real,
-            benchmark=result.benchmark,
-            results=[result],
-        ),
+        comparison,
         as_json=False,
         no_color=no_color,
+        plot=plot,
     )
 
 
@@ -62,8 +72,13 @@ def emit_comparison(
     include_series: bool = False,
     include_trades: bool = False,
     no_color: bool = False,
+    plot: bool = False,
+    html_path: Path | None = None,
 ) -> None:
-    """Render a multi-strategy Comparison to stdout."""
+    """Render a multi-strategy Comparison to stdout and optional chart/HTML outputs."""
+    if html_path is not None:
+        write_html_report(comparison, html_path)
+
     if as_json:
         emit_json(comparison.compact(include_series=include_series, include_trades=include_trades))
         return
@@ -72,6 +87,102 @@ def emit_comparison(
         _render_rich_comparison(comparison)
     else:
         _render_plain_comparison(comparison)
+
+    if plot:
+        render_terminal_plot(comparison, no_color=no_color)
+
+
+def render_terminal_plot(comparison: Comparison, *, no_color: bool = False) -> None:
+    """Render normalized NAV growth curves directly in the terminal via plotext."""
+    plt = _import_chart_dep("plotext")
+    plt.clear_figure()
+    plt.date_form("Y-m-d")
+    plt.title(f"NAV Growth ({comparison.start} .. {comparison.end})")
+    plt.xlabel("Date")
+    plt.ylabel("NAV (Base 1000)")
+
+    for res in comparison.results:
+        if not res.series:
+            continue
+        x = [p.date.isoformat() for p in res.series]
+        y = [p.nav for p in res.series]
+        plt.plot(x, y, label=res.name)
+
+    if no_color or os.environ.get("NO_COLOR") is not None:
+        plt.theme("clear")
+
+    sys.stdout.write(plt.build() + "\n")
+
+
+def write_html_report(comparison: Comparison, output_path: Path) -> Path:
+    """Write a standalone interactive Plotly HTML tear-sheet and notify stderr."""
+    go = _import_chart_dep("plotly.graph_objects")
+    subplots = _import_chart_dep("plotly.subplots")
+
+    fig = subplots.make_subplots(
+        rows=3,
+        cols=1,
+        shared_xaxes=False,
+        vertical_spacing=0.09,
+        subplot_titles=(
+            "Cumulative Growth (NAV, Base = 1,000)",
+            "Underwater Drawdown (%)",
+            "Calendar-Year TWRR (%)",
+        ),
+    )
+
+    years = sorted({y for r in comparison.results for y in r.summary.yearly})
+    for res in comparison.results:
+        dates = [p.date.isoformat() for p in res.series]
+        navs = [p.nav for p in res.series]
+        dds = [p.drawdown * 100.0 for p in res.series]
+
+        fig.add_trace(
+            go.Scatter(x=dates, y=navs, mode="lines", name=res.name, legendgroup=res.name),
+            row=1,
+            col=1,
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=dates,
+                y=dds,
+                mode="lines",
+                fill="tozeroy",
+                name=res.name,
+                legendgroup=res.name,
+                showlegend=False,
+            ),
+            row=2,
+            col=1,
+        )
+        fig.add_trace(
+            go.Bar(
+                x=years,
+                y=[res.summary.yearly.get(y, 0.0) * 100.0 for y in years],
+                name=res.name,
+                legendgroup=res.name,
+                showlegend=False,
+            ),
+            row=3,
+            col=1,
+        )
+
+    fig.update_layout(
+        height=980,
+        template="plotly_white",
+        hovermode="x unified",
+        barmode="group",
+        margin={"l": 56, "r": 32, "t": 56, "b": 48},
+    )
+
+    chart_html = fig.to_html(include_plotlyjs="cdn", full_html=False)
+    document = _build_html_document(comparison, chart_html)
+
+    dest = output_path.expanduser()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(document, encoding="utf-8")
+    sys.stderr.write(f"Wrote HTML report to {dest}\n")
+    return dest
 
 
 def emit_cache_entries(
@@ -261,3 +372,66 @@ def _fmt_pct(value: float | None) -> str:
 
 def _fmt_num(value: float | None) -> str:
     return "-" if value is None else f"{value:.2f}"
+
+
+def _import_chart_dep(module_name: str) -> Any:
+    try:
+        return importlib.import_module(module_name)
+    except ImportError as err:
+        raise DoyajiError(
+            "MISSING_OPTIONAL_DEPENDENCY",
+            f"Optional chart dependency '{module_name}' is not installed.",
+            hint="Install with: uv sync --all-packages --extra charts",
+        ) from err
+
+
+def _build_html_document(comparison: Comparison, chart_html: str) -> str:
+    unit = f"{comparison.currency} (Real)" if comparison.real else comparison.currency
+    has_bench = any(r.summary.beta is not None for r in comparison.results)
+    headers = _summary_headers(has_bench)
+    rows = [_summary_row(r, has_benchmark=has_bench) for r in comparison.results]
+
+    th_cells = "".join(f"<th>{html.escape(h)}</th>" for h in headers)
+    tr_rows = "".join(
+        "<tr>" + "".join(f"<td>{html.escape(c)}</td>" for c in row) + "</tr>" for row in rows
+    )
+    provenance_items = _format_provenance_html(comparison)
+
+    return (
+        "<!doctype html>\n"
+        '<html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        "<title>Doyaji Backtest Report</title>"
+        "<style>"
+        "body{font-family:system-ui,-apple-system,sans-serif;max-width:1180px;"
+        "margin:24px auto;padding:0 20px;color:#111827;background:#fff;}"
+        "h1{font-size:1.35rem;margin:0 0 4px;}p.meta{color:#6b7280;margin:0 0 18px;}"
+        "table{width:100%;border-collapse:collapse;font-size:.9rem;margin-bottom:24px;}"
+        "th,td{padding:8px 10px;border-bottom:1px solid #e5e7eb;text-align:right;}"
+        "th:first-child,td:first-child{text-align:left;font-weight:600;}"
+        "th{background:#f9fafb;color:#374151;}"
+        "footer{margin-top:20px;font-size:.82rem;color:#6b7280;}"
+        "</style></head><body>"
+        f"<h1>Doyaji Backtest Report</h1>"
+        f'<p class="meta">{comparison.start} .. {comparison.end} '
+        f"({comparison.days} days, {html.escape(unit)})</p>"
+        f"<table><thead><tr>{th_cells}</tr></thead><tbody>{tr_rows}</tbody></table>"
+        f"{chart_html}"
+        f"<footer>{provenance_items}</footer>"
+        "</body></html>\n"
+    )
+
+
+def _format_provenance_html(comparison: Comparison) -> str:
+    seen: dict[str, list[str]] = {}
+    for res in comparison.results:
+        for ticker, segs in res.provenance.items():
+            if ticker not in seen:
+                seen[ticker] = segs
+    if not seen:
+        return ""
+    parts = [
+        f"<strong>{html.escape(t)}</strong>: {html.escape(' -> '.join(segs))}"
+        for t, segs in sorted(seen.items())
+    ]
+    return "Data provenance: " + " | ".join(parts)

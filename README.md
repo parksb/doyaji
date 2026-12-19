@@ -19,6 +19,10 @@ uv run doyaji compare \
   portfolios/all_weather.toml \
   examples/halloween.py:Halloween \
   --start 2018-07-01 --benchmark SPY --json
+
+# Long-horizon backtest with proxy stitching, KRW conversion, CPI deflation, and HTML report
+uv sync --all-packages --extra charts
+uv run doyaji run portfolios/all_weather.toml --currency KRW --real --rolling 3,5 --plot --html report.html
 ```
 
 ## Python Library API

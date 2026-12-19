@@ -91,6 +91,8 @@ def run(
     rolling: str | None = None,
     normalize: bool = False,
     include: str | None = None,
+    plot: bool = False,
+    html: Path | None = None,
     json_output: Annotated[bool, Parameter(name="--json")] = False,
     offline: bool = False,
     refresh: bool = False,
@@ -123,6 +125,8 @@ def run(
             rolling=rolling,
             normalize=normalize,
             include=include,
+            plot=plot,
+            html=html,
             json_output=json_output,
             offline=offline,
             refresh=refresh,
@@ -159,6 +163,8 @@ def compare(
     rolling: str | None = None,
     normalize: bool = False,
     include: str | None = None,
+    plot: bool = False,
+    html: Path | None = None,
     json_output: Annotated[bool, Parameter(name="--json")] = False,
     offline: bool = False,
     refresh: bool = False,
@@ -191,6 +197,8 @@ def compare(
             rolling=rolling,
             normalize=normalize,
             include=include,
+            plot=plot,
+            html=html,
             json_output=json_output,
             offline=offline,
             refresh=refresh,
@@ -308,6 +316,8 @@ def _run_impl(
     rolling: str | None,
     normalize: bool,
     include: str | None,
+    plot: bool,
+    html: Path | None,
     json_output: bool,
     offline: bool,
     refresh: bool,
@@ -383,6 +393,8 @@ def _run_impl(
         include_series=include_series,
         include_trades=include_trades,
         no_color=no_color,
+        plot=plot,
+        html_path=html,
     )
 
 
@@ -409,6 +421,8 @@ def _compare_impl(
     rolling: str | None,
     normalize: bool,
     include: str | None,
+    plot: bool,
+    html: Path | None,
     json_output: bool,
     offline: bool,
     refresh: bool,
@@ -494,6 +508,8 @@ def _compare_impl(
         include_series=include_series,
         include_trades=include_trades,
         no_color=no_color,
+        plot=plot,
+        html_path=html,
     )
 
 

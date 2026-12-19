@@ -209,3 +209,55 @@ def test_cli_compare_mixes_inline_and_python_function_strategy(tmp_path: Path) -
     data = json.loads(res.stdout)
     assert [r["name"] for r in data["results"]] == ["bal", "custom"]
     assert data["results"][1]["summary"]["cagr"] > data["results"][0]["summary"]["cagr"]
+
+
+def test_cli_json_never_imports_optional_chart_libraries(tmp_path: Path) -> None:
+    _seed_cache(tmp_path)
+
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; "
+                "sys.argv = ['doyaji', 'run', 'VOO:60,VGIT:40', '--start', '2020-01-02', "
+                "'--end', '2023-12-29', '--offline', '--json']; "
+                "from doyaji_cli.main import main; main(); "
+                "assert 'plotly' not in sys.modules; "
+                "assert 'plotext' not in sys.modules"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "DOYAJI_CACHE_DIR": str(tmp_path)},
+        check=False,
+    )
+    assert probe.returncode == 0, probe.stderr
+
+
+def test_cli_html_and_plot_behavior(tmp_path: Path) -> None:
+    _seed_cache(tmp_path)
+    report_path = tmp_path / "report.html"
+
+    res = _run_cli(
+        [
+            "run",
+            "VOO:60,VGIT:40",
+            "--start",
+            "2020-01-02",
+            "--end",
+            "2023-12-29",
+            "--offline",
+            "--html",
+            str(report_path),
+            "--json",
+        ],
+        cache_dir=tmp_path,
+    )
+    if res.returncode == 0:
+        assert report_path.is_file()
+        assert "Doyaji Backtest Report" in report_path.read_text(encoding="utf-8")
+        assert json.loads(res.stdout)["series"] == []
+    else:
+        assert res.returncode == 1
+        assert json.loads(res.stderr)["error"]["code"] == "MISSING_OPTIONAL_DEPENDENCY"
