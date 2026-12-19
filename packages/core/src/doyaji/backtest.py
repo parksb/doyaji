@@ -1,0 +1,472 @@
+from __future__ import annotations
+
+import datetime
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+import numpy as np
+from numpy.typing import NDArray
+
+from doyaji.account import Account
+from doyaji.data import Provider, load
+from doyaji.metrics import compute_drawdown_series, compute_nav, summarize
+from doyaji.models import (
+    Comparison,
+    Contribution,
+    DoyajiError,
+    PortfolioSpec,
+    PriceFrame,
+    Result,
+    SeriesPoint,
+    Trade,
+)
+from doyaji.strategy import Allocation, Strategy, WeightFn, adapt, period_changed
+
+type ScenarioInput = Strategy | WeightFn | PortfolioSpec
+
+
+def run(
+    strategy: ScenarioInput,
+    *,
+    prices: PriceFrame | None = None,
+    tickers: Sequence[str] = (),
+    start: datetime.date | None = None,
+    end: datetime.date | None = None,
+    initial_capital: float | None = None,
+    fractional: bool | None = None,
+    fee_bps: float | None = None,
+    slippage_bps: float | None = None,
+    contribution: Contribution | None = None,
+    benchmark: str | None = None,
+    currency: str | None = None,
+    rolling_years: Sequence[int] = (),
+    risk_free_rate: float = 0.0,
+    name: str | None = None,
+    provider: Provider | None = None,
+    offline: bool = False,
+    refresh: bool = False,
+    cache_path: Path | None = None,
+) -> Result:
+    """Run a single backtest over aligned daily prices and return a typed Result."""
+    cfg = _resolve_config(
+        strategy,
+        tickers=tickers,
+        start=start,
+        end=end,
+        initial_capital=initial_capital,
+        fractional=fractional,
+        fee_bps=fee_bps,
+        slippage_bps=slippage_bps,
+        contribution=contribution,
+        benchmark=benchmark,
+        currency=currency,
+        name=name,
+    )
+
+    frame = prices or _load_scenario_prices(
+        cfg.tickers,
+        cfg.benchmark,
+        cfg.start,
+        cfg.end,
+        provider=provider,
+        offline=offline,
+        refresh=refresh,
+        cache_path=cache_path,
+    )
+
+    return _simulate(
+        cfg,
+        frame,
+        rolling_years=rolling_years,
+        risk_free_rate=risk_free_rate,
+    )
+
+
+def compare(
+    scenarios: Sequence[ScenarioInput] | Mapping[str, ScenarioInput],
+    *,
+    prices: PriceFrame | None = None,
+    tickers: Sequence[str] = (),
+    start: datetime.date | None = None,
+    end: datetime.date | None = None,
+    initial_capital: float | None = None,
+    fractional: bool | None = None,
+    fee_bps: float | None = None,
+    slippage_bps: float | None = None,
+    contribution: Contribution | None = None,
+    benchmark: str | None = None,
+    currency: str | None = None,
+    rolling_years: Sequence[int] = (),
+    risk_free_rate: float = 0.0,
+    provider: Provider | None = None,
+    offline: bool = False,
+    refresh: bool = False,
+    cache_path: Path | None = None,
+) -> Comparison:
+    """Compare multiple strategies on a single shared price matrix."""
+    named_items = _normalize_scenarios(scenarios)
+    if not named_items:
+        raise DoyajiError("EMPTY_SCENARIOS", "At least one strategy is required for comparison.")
+
+    configs = [
+        _resolve_config(
+            item,
+            tickers=tickers,
+            start=start,
+            end=end,
+            initial_capital=initial_capital,
+            fractional=fractional,
+            fee_bps=fee_bps,
+            slippage_bps=slippage_bps,
+            contribution=contribution,
+            benchmark=benchmark,
+            currency=currency,
+            name=label,
+        )
+        for label, item in named_items
+    ]
+
+    all_tickers = _collect_tickers(configs)
+    resolved_start = start or min(c.start for c in configs)
+    resolved_end = end or max(c.end for c in configs)
+    resolved_benchmark = benchmark or next((c.benchmark for c in configs if c.benchmark), None)
+
+    frame = prices or _load_scenario_prices(
+        all_tickers,
+        resolved_benchmark,
+        resolved_start,
+        resolved_end,
+        provider=provider,
+        offline=offline,
+        refresh=refresh,
+        cache_path=cache_path,
+    )
+
+    results = [
+        _simulate(
+            cfg,
+            frame,
+            rolling_years=rolling_years,
+            risk_free_rate=risk_free_rate,
+            benchmark_override=resolved_benchmark,
+        )
+        for cfg in configs
+    ]
+
+    return Comparison(
+        start=frame.dates[0],
+        end=frame.dates[-1],
+        days=(frame.dates[-1] - frame.dates[0]).days,
+        currency=configs[0].currency,
+        benchmark=resolved_benchmark,
+        results=results,
+    )
+
+
+class _BarContext:
+    def __init__(self, frame: PriceFrame, account: Account) -> None:
+        self._frame = frame
+        self._account = account
+        self._index = 0
+        self._ticker_col = {ticker: i for i, ticker in enumerate(frame.tickers)}
+
+    def advance(self, index: int) -> None:
+        self._index = index
+
+    @property
+    def date(self) -> datetime.date:
+        return self._frame.dates[self._index]
+
+    @property
+    def tickers(self) -> tuple[str, ...]:
+        return self._frame.tickers
+
+    @property
+    def account(self) -> Account:
+        return self._account
+
+    def price(self, ticker: str) -> float:
+        col = self._column(ticker)
+        return float(self._frame.prices[self._index, col])
+
+    def prices(self) -> dict[str, float]:
+        row = self._frame.prices[self._index]
+        return {ticker: float(row[col]) for ticker, col in self._ticker_col.items()}
+
+    def history(self, ticker: str, window: int | None = None) -> NDArray[np.float64]:
+        col = self._column(ticker)
+        end = self._index + 1
+        start = 0 if window is None else max(0, end - window)
+        view = self._frame.prices[start:end, col].view()
+        view.flags.writeable = False
+        return view
+
+    def buy(self, ticker: str, shares: float) -> Trade:
+        return self._account.buy(ticker, self.price(ticker), shares, on=self.date)
+
+    def sell(self, ticker: str, shares: float) -> Trade:
+        return self._account.sell(ticker, self.price(ticker), shares, on=self.date)
+
+    def rebalance(self, target_weights: Mapping[str, float]) -> list[Trade]:
+        return self._account.rebalance(target_weights, self.prices(), on=self.date)
+
+    def _column(self, ticker: str) -> int:
+        symbol = ticker.strip().upper()
+        if symbol not in self._ticker_col:
+            raise DoyajiError(
+                "UNKNOWN_TICKER",
+                f"Ticker '{symbol}' is not available in the backtest universe.",
+                hint=f"Loaded tickers: {', '.join(self._frame.tickers)}",
+            )
+        return self._ticker_col[symbol]
+
+
+class _RunConfig:
+    def __init__(
+        self,
+        *,
+        name: str,
+        strategy: Strategy,
+        tickers: tuple[str, ...],
+        start: datetime.date,
+        end: datetime.date,
+        initial_capital: float,
+        fractional: bool,
+        fee_bps: float,
+        slippage_bps: float,
+        contribution: Contribution | None,
+        benchmark: str | None,
+        currency: str,
+    ) -> None:
+        self.name = name
+        self.strategy = strategy
+        self.tickers = tickers
+        self.start = start
+        self.end = end
+        self.initial_capital = initial_capital
+        self.fractional = fractional
+        self.fee_bps = fee_bps
+        self.slippage_bps = slippage_bps
+        self.contribution = contribution
+        self.benchmark = benchmark
+        self.currency = currency
+
+
+def _resolve_config(
+    raw: ScenarioInput,
+    *,
+    tickers: Sequence[str],
+    start: datetime.date | None,
+    end: datetime.date | None,
+    initial_capital: float | None,
+    fractional: bool | None,
+    fee_bps: float | None,
+    slippage_bps: float | None,
+    contribution: Contribution | None,
+    benchmark: str | None,
+    currency: str | None,
+    name: str | None,
+) -> _RunConfig:
+    today = datetime.date.today()
+    default_start = datetime.date(today.year - 5, today.month, min(today.day, 28))
+
+    if isinstance(raw, PortfolioSpec):
+        spec = raw.validated()
+        strategy: Strategy = Allocation(
+            spec.weights,
+            rebalance=spec.rebalance,
+            drift_band=spec.drift_band,
+            name=name or spec.name,
+        )
+        resolved_tickers = _merge_tickers(list(spec.weights.keys()), tickers)
+        return _RunConfig(
+            name=name or spec.name,
+            strategy=strategy,
+            tickers=resolved_tickers,
+            start=start or spec.start or default_start,
+            end=end or spec.end or today,
+            initial_capital=initial_capital
+            if initial_capital is not None
+            else spec.initial_capital,
+            fractional=fractional if fractional is not None else spec.fractional,
+            fee_bps=fee_bps if fee_bps is not None else spec.fee_bps,
+            slippage_bps=slippage_bps if slippage_bps is not None else spec.slippage_bps,
+            contribution=contribution if contribution is not None else spec.contribution,
+            benchmark=_norm_opt(benchmark) or spec.benchmark,
+            currency=(currency or spec.currency).upper(),
+        )
+
+    adapted = adapt(raw, name=name, tickers=tickers)
+    declared = getattr(adapted, "tickers", ())
+    resolved_tickers = _merge_tickers(declared, tickers)
+    resolved_name = name or getattr(adapted, "name", type(adapted).__name__)
+
+    return _RunConfig(
+        name=str(resolved_name),
+        strategy=adapted,
+        tickers=resolved_tickers,
+        start=start or default_start,
+        end=end or today,
+        initial_capital=initial_capital if initial_capital is not None else 100_000.0,
+        fractional=fractional if fractional is not None else True,
+        fee_bps=fee_bps if fee_bps is not None else 0.0,
+        slippage_bps=slippage_bps if slippage_bps is not None else 0.0,
+        contribution=contribution,
+        benchmark=_norm_opt(benchmark),
+        currency=(currency or "USD").upper(),
+    )
+
+
+def _simulate(
+    cfg: _RunConfig,
+    frame: PriceFrame,
+    *,
+    rolling_years: Sequence[int],
+    risk_free_rate: float,
+    benchmark_override: str | None = None,
+) -> Result:
+    n = len(frame)
+    if n < 2:
+        raise DoyajiError(
+            "INSUFFICIENT_DATA",
+            f"Need at least 2 trading days to run a backtest (got {n}).",
+        )
+
+    account = Account(
+        cfg.initial_capital,
+        fractional=cfg.fractional,
+        fee_bps=cfg.fee_bps,
+        slippage_bps=cfg.slippage_bps,
+    )
+    ctx = _BarContext(frame, account)
+    equity = np.empty(n, dtype=np.float64)
+    prev_date: datetime.date | None = None
+
+    for idx in range(n):
+        ctx.advance(idx)
+        current_date = frame.dates[idx]
+
+        if (
+            cfg.contribution is not None
+            and prev_date is not None
+            and period_changed(prev_date, current_date, cfg.contribution.cadence)
+        ):
+            if cfg.contribution.amount > 0:
+                account.deposit(cfg.contribution.amount, on=current_date)
+            elif cfg.contribution.amount < 0:
+                account.withdraw(min(-cfg.contribution.amount, account.cash), on=current_date)
+
+        cfg.strategy.on_bar(ctx)
+        equity[idx] = account.equity(ctx.prices())
+        prev_date = current_date
+
+    active_benchmark = benchmark_override or cfg.benchmark
+    bench_prices = (
+        frame.series(active_benchmark)
+        if active_benchmark and active_benchmark in frame.tickers
+        else None
+    )
+
+    nav = compute_nav(frame.dates, equity, account.cashflows)
+    drawdowns = compute_drawdown_series(nav)
+    summary = summarize(
+        frame.dates,
+        equity,
+        cfg.initial_capital,
+        account.cashflows,
+        nav=nav,
+        benchmark_prices=bench_prices,
+        risk_free_rate=risk_free_rate,
+        rolling_years=rolling_years,
+    )
+
+    series = [
+        SeriesPoint(
+            date=frame.dates[i],
+            equity=float(equity[i]),
+            nav=float(nav[i]),
+            drawdown=float(drawdowns[i]),
+        )
+        for i in range(n)
+    ]
+
+    net_contributed = cfg.initial_capital + sum(cf.amount for cf in account.cashflows)
+    provenance = {k: list(v) for k, v in frame.provenance.items()}
+
+    return Result(
+        name=cfg.name,
+        start=frame.dates[0],
+        end=frame.dates[-1],
+        days=(frame.dates[-1] - frame.dates[0]).days,
+        currency=cfg.currency,
+        initial_capital=cfg.initial_capital,
+        final_equity=float(equity[-1]),
+        net_contributed=float(net_contributed),
+        benchmark=active_benchmark,
+        summary=summary,
+        provenance=provenance,
+        series=series,
+        trades=list(account.trades),
+    )
+
+
+def _load_scenario_prices(
+    tickers: Sequence[str],
+    benchmark: str | None,
+    start: datetime.date,
+    end: datetime.date,
+    *,
+    provider: Provider | None,
+    offline: bool,
+    refresh: bool,
+    cache_path: Path | None,
+) -> PriceFrame:
+    needed = list(tickers)
+    if benchmark:
+        needed.append(benchmark)
+    return load(
+        needed,
+        start,
+        end,
+        provider=provider,
+        offline=offline,
+        refresh=refresh,
+        cache_path=cache_path,
+    )
+
+
+def _normalize_scenarios(
+    scenarios: Sequence[ScenarioInput] | Mapping[str, ScenarioInput],
+) -> list[tuple[str | None, ScenarioInput]]:
+    if isinstance(scenarios, Mapping):
+        return list(scenarios.items())
+    return [(None, item) for item in scenarios]
+
+
+def _collect_tickers(configs: Sequence[_RunConfig]) -> tuple[str, ...]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for cfg in configs:
+        for ticker in cfg.tickers:
+            if ticker not in seen:
+                seen.add(ticker)
+                ordered.append(ticker)
+    return tuple(ordered)
+
+
+def _merge_tickers(first: Sequence[str], second: Sequence[str]) -> tuple[str, ...]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for raw in (*first, *second):
+        ticker = raw.strip().upper()
+        if ticker and ticker not in seen:
+            seen.add(ticker)
+            ordered.append(ticker)
+    return tuple(ordered)
+
+
+def _norm_opt(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip().upper()
+    return cleaned or None

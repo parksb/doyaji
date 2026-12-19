@@ -1,0 +1,74 @@
+from datetime import date, timedelta
+
+import numpy as np
+import pytest
+
+from doyaji.metrics import compute_nav, summarize
+from doyaji.models import Cashflow
+
+
+def test_metrics_twrr_vs_xirr_vs_dietz_with_midyear_deposit() -> None:
+    dates = (date(2024, 1, 1), date(2024, 7, 2), date(2024, 12, 31))
+    equity = np.array([100.0, 620.0, 558.0], dtype=np.float64)
+    cashflows = (Cashflow(date=date(2024, 7, 2), amount=500.0),)
+
+    summary = summarize(dates, equity, 100.0, cashflows)
+
+    assert summary.twrr == pytest.approx(0.08, abs=1e-6)
+    assert summary.dietz == pytest.approx(-42.0 / 350.0, abs=1e-2)
+    assert summary.xirr is not None
+    assert summary.xirr == pytest.approx(-0.1174, abs=5e-3)
+
+
+def test_yearly_twrr_chains_to_cumulative_twrr() -> None:
+    dates = (
+        date(2023, 1, 2),
+        date(2023, 12, 29),
+        date(2024, 12, 31),
+        date(2025, 12, 31),
+    )
+    equity = np.array([100.0, 110.0, 121.0, 108.9], dtype=np.float64)
+
+    summary = summarize(dates, equity, 100.0, ())
+
+    assert summary.yearly["2023"] == pytest.approx(0.10)
+    assert summary.yearly["2024"] == pytest.approx(0.10)
+    assert summary.yearly["2025"] == pytest.approx(-0.10)
+
+    chained = 1.0
+    for ret in summary.yearly.values():
+        chained *= 1.0 + ret
+    assert chained - 1.0 == pytest.approx(summary.twrr)
+
+
+def test_drawdown_recovery_and_rolling_stats() -> None:
+    start = date(2020, 1, 1)
+    n = 365 * 4 + 10
+    dates = tuple(start + timedelta(days=i) for i in range(n))
+    equity = np.array([100.0 * (1.10 ** (i / 365.0)) for i in range(n)], dtype=np.float64)
+    equity[100:150] *= 0.8
+
+    summary = summarize(dates, equity, 100.0, (), rolling_years=(1, 3))
+
+    assert summary.mdd.depth < -0.18
+    assert summary.mdd.recovery is not None
+    assert summary.mdd.recovery_days is not None and summary.mdd.recovery_days > 0
+    assert "1y" in summary.rolling
+    assert "3y" in summary.rolling
+    assert summary.rolling["3y"].loss_prob == pytest.approx(0.0)
+    assert summary.rolling["3y"].median_cagr == pytest.approx(0.10, abs=1e-2)
+
+
+def test_benchmark_beta_and_correlation_identity() -> None:
+    start = date(2024, 1, 1)
+    dates = tuple(start + timedelta(days=i) for i in range(60))
+    rng = np.random.default_rng(42)
+    rets = rng.normal(0.0005, 0.01, size=59)
+    bench = np.concatenate(([100.0], 100.0 * np.cumprod(1.0 + rets)))
+    port = np.concatenate(([100.0], 100.0 * np.cumprod(1.0 + 0.5 * rets)))
+
+    summary = summarize(dates, port, 100.0, (), benchmark_prices=bench)
+
+    assert summary.beta == pytest.approx(0.5, abs=1e-6)
+    assert summary.correlation == pytest.approx(1.0, abs=1e-6)
+    assert compute_nav(dates, port, ())[-1] == pytest.approx(1000.0 * port[-1] / port[0])
