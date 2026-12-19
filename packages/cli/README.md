@@ -1,6 +1,6 @@
 # doyaji-cli
 
-Fast, scriptable, `clig.dev`-compliant backtesting CLI (`doyaji`) built on `doyaji-core`.
+Scriptable backtesting CLI (`doyaji`) for portfolios and custom Python strategies, built on `doyaji-core`.
 
 ```bash
 uv tool install "doyaji-cli[charts]"

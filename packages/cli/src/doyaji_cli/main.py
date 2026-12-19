@@ -58,7 +58,7 @@ app = cyclopts.App(
     name="doyaji",
     version=__version__,
     help=(
-        "Fast, scriptable backtesting CLI for portfolios and Python strategies.\n\n"
+        "Scriptable backtesting CLI for portfolios and custom Python strategies.\n\n"
         "Examples:\n"
         '  doyaji run "VOO:60,VGIT:40" --start 2015-01-01 --benchmark SPY\n'
         '  doyaji compare "a=VOO:60,VGIT:40" "b=VOO:80,VGIT:20" --rolling 3,5 --json\n'

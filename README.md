@@ -1,8 +1,8 @@
 # Doyaji
 
-A portfolio and strategy backtesting toolkit for Python, available as a command-line tool (`doyaji`) and a library (`doyaji-core`).
+A scriptable portfolio and strategy backtesting toolkit for Python, available as a command-line tool (`doyaji`) and a library (`doyaji-core`).
 
-It runs historical backtests across multi-asset allocations and custom Python strategies, compares scenarios on shared market data, and outputs terminal tables, structured JSON, or standalone HTML reports.
+Define allocations in TOML or write custom strategies as Python functions and classes, run or compare them on shared historical data, and inspect results as terminal tables, structured JSON, or standalone HTML reports.
 
 ![Doyaji CLI comparison output](docs/images/cli-compare.png)
 

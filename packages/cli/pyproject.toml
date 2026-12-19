@@ -1,7 +1,7 @@
 [project]
 name = "doyaji-cli"
 version = "0.1.0"
-description = "Fast, scriptable backtesting CLI for portfolios and Python strategies"
+description = "Scriptable backtesting CLI for portfolios and custom Python strategies"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
