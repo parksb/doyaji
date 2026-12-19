@@ -22,5 +22,8 @@ target-version = "py313"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
+[tool.ruff.lint.isort]
+known-first-party = ["doyaji", "doyaji_cli"]
+
 [tool.ty.environment]
 python-version = "3.13"
