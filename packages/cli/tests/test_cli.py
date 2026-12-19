@@ -1,0 +1,211 @@
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Mapping
+from datetime import date, timedelta
+from pathlib import Path
+
+from doyaji.data import load
+
+
+class SeedProvider:
+    def __init__(self, store: dict[str, dict[date, float]]) -> None:
+        self.store = store
+
+    def fetch(self, ticker: str, start: date, end: date) -> Mapping[date, float]:
+        return {d: p for d, p in self.store.get(ticker, {}).items() if start <= d <= end}
+
+
+def _seed_cache(cache_dir: Path) -> None:
+    start = date(2020, 1, 2)
+    days = 365 * 4 + 10
+    dates = [start + timedelta(days=i) for i in range(days)]
+    store = {
+        "VOO": {d: 100.0 * (1.12 ** (i / 365.0)) for i, d in enumerate(dates)},
+        "VGIT": {d: 50.0 * (1.03 ** (i / 365.0)) for i, d in enumerate(dates)},
+        "SPY": {d: 300.0 * (1.12 ** (i / 365.0)) for i, d in enumerate(dates)},
+    }
+    load(
+        ["VOO", "VGIT", "SPY"],
+        dates[0],
+        dates[-1],
+        provider=SeedProvider(store),
+        cache_path=cache_dir / "prices.db",
+    )
+
+
+def _run_cli(
+    args: list[str], *, cache_dir: Path, extra_env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["DOYAJI_CACHE_DIR"] = str(cache_dir)
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run(
+        [sys.executable, "-m", "doyaji_cli", *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+
+def test_cli_run_and_compare_json_compact_offline(tmp_path: Path) -> None:
+    _seed_cache(tmp_path)
+
+    res = _run_cli(
+        [
+            "run",
+            "VOO:60,VGIT:40",
+            "--start",
+            "2020-01-02",
+            "--end",
+            "2024-01-05",
+            "--benchmark",
+            "SPY",
+            "--rolling",
+            "1,3",
+            "--offline",
+            "--json",
+        ],
+        cache_dir=tmp_path,
+    )
+    assert res.returncode == 0, res.stderr
+    payload = json.loads(res.stdout)
+    assert payload["series"] == []
+    assert payload["trades"] == []
+    assert "3y" in payload["summary"]["rolling"]
+    assert len(res.stdout) < 2500
+
+    cmp_res = _run_cli(
+        [
+            "compare",
+            "bal=VOO:60,VGIT:40",
+            "eq=VOO:100",
+            "--start",
+            "2020-01-02",
+            "--end",
+            "2024-01-05",
+            "--offline",
+            "--json",
+        ],
+        cache_dir=tmp_path,
+    )
+    assert cmp_res.returncode == 0, cmp_res.stderr
+    cmp_data = json.loads(cmp_res.stdout)
+    assert [r["name"] for r in cmp_data["results"]] == ["bal", "eq"]
+    assert cmp_data["results"][1]["summary"]["cagr"] > cmp_data["results"][0]["summary"]["cagr"]
+
+
+def test_cli_schema_init_and_toml_run(tmp_path: Path) -> None:
+    _seed_cache(tmp_path)
+
+    schema_res = _run_cli(["schema", "portfolio"], cache_dir=tmp_path)
+    assert schema_res.returncode == 0
+    schema_data = json.loads(schema_res.stdout)
+    assert "properties" in schema_data or "$ref" in schema_data
+
+    cfg_path = tmp_path / "demo.toml"
+    init_res = _run_cli(["init", str(cfg_path), "--json"], cache_dir=tmp_path)
+    assert init_res.returncode == 0
+    assert cfg_path.is_file()
+
+    dry_res = _run_cli(["run", str(cfg_path), "--dry-run", "--json"], cache_dir=tmp_path)
+    assert dry_res.returncode == 0
+    assert json.loads(dry_res.stdout)["valid"] is True
+
+    run_res = _run_cli(
+        [
+            "run",
+            str(cfg_path),
+            "--start",
+            "2020-01-02",
+            "--end",
+            "2023-12-29",
+            "--offline",
+            "--no-color",
+        ],
+        cache_dir=tmp_path,
+    )
+    assert run_res.returncode == 0, run_res.stderr
+    assert "global_60_40" in run_res.stdout
+    assert "\x1b[" not in run_res.stdout
+
+
+def test_cli_structured_error_and_exit_codes(tmp_path: Path) -> None:
+    bad_weights = _run_cli(["run", "VOO:0.8,VGIT:0.5", "--json"], cache_dir=tmp_path)
+    assert bad_weights.returncode == 2
+    err = json.loads(bad_weights.stderr)
+    assert err["error"]["code"] == "WEIGHTS_EXCEED_ONE"
+    assert "hint" in err["error"]
+
+    miss = _run_cli(
+        ["run", "VOO:100", "--start", "2020-01-02", "--end", "2021-01-02", "--offline", "--json"],
+        cache_dir=tmp_path,
+    )
+    assert miss.returncode == 1
+    assert json.loads(miss.stderr)["error"]["code"] == "CACHE_MISS"
+
+
+def test_cli_cache_commands_and_import_hygiene(tmp_path: Path) -> None:
+    _seed_cache(tmp_path)
+
+    status = _run_cli(["cache", "status", "--json"], cache_dir=tmp_path)
+    assert status.returncode == 0
+    assert len(json.loads(status.stdout)) == 3
+
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; "
+                "sys.argv = ['doyaji', 'run', 'VOO:60,VGIT:40', '--start', '2020-01-02', "
+                "'--end', '2023-12-29', '--offline', '--json']; "
+                "from doyaji_cli.main import main; main(); "
+                "assert 'yfinance' not in sys.modules; "
+                "assert 'pandas' not in sys.modules"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "DOYAJI_CACHE_DIR": str(tmp_path)},
+        check=False,
+    )
+    assert probe.returncode == 0, probe.stderr
+
+    cleared = _run_cli(["cache", "clear", "SPY", "--json"], cache_dir=tmp_path)
+    assert cleared.returncode == 0
+    assert json.loads(cleared.stdout)["deleted_rows"] > 0
+
+
+def test_cli_compare_mixes_inline_and_python_function_strategy(tmp_path: Path) -> None:
+    _seed_cache(tmp_path)
+
+    strat_file = tmp_path / "momentum.py"
+    strat_file.write_text(
+        "def all_voo(ctx):\n    return {'VOO': 1.0} if len(ctx.history('VOO')) == 1 else None\n",
+        encoding="utf-8",
+    )
+
+    res = _run_cli(
+        [
+            "compare",
+            "bal=VOO:60,VGIT:40",
+            f"custom={strat_file}:all_voo",
+            "--tickers",
+            "VOO,VGIT",
+            "--start",
+            "2020-01-02",
+            "--end",
+            "2023-12-29",
+            "--offline",
+            "--json",
+        ],
+        cache_dir=tmp_path,
+    )
+    assert res.returncode == 0, res.stderr
+    data = json.loads(res.stdout)
+    assert [r["name"] for r in data["results"]] == ["bal", "custom"]
+    assert data["results"][1]["summary"]["cagr"] > data["results"][0]["summary"]["cagr"]

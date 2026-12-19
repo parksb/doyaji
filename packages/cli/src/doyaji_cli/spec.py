@@ -1,0 +1,292 @@
+from __future__ import annotations
+
+import datetime
+import inspect
+from collections.abc import Sequence
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+
+import msgspec
+
+from doyaji.backtest import ScenarioInput
+from doyaji.models import Cadence, Contribution, DoyajiError, PortfolioSpec, Rebalance
+from doyaji.strategy import Strategy, adapt
+
+
+def parse_scenario(
+    raw: str,
+    *,
+    normalize: bool = False,
+    rebalance: Rebalance | None = None,
+    drift_band: float | None = None,
+    initial_capital: float | None = None,
+    fee_bps: float | None = None,
+    slippage_bps: float | None = None,
+    fractional: bool | None = None,
+    monthly_add: float | None = None,
+    benchmark: str | None = None,
+    tickers: Sequence[str] = (),
+) -> tuple[str, ScenarioInput]:
+    """Resolve an inline weight string, TOML file, or Python path:symbol into a scenario."""
+    label, target = _split_label(raw)
+    contribution = (
+        Contribution(amount=monthly_add, cadence=Cadence.MONTHLY)
+        if monthly_add is not None and monthly_add != 0
+        else None
+    )
+
+    if _is_python_target(target):
+        strategy = _load_python_strategy(target, label=label, tickers=tickers)
+        resolved_name = label or getattr(strategy, "name", target)
+        return str(resolved_name), strategy
+
+    if _is_toml_target(target):
+        spec = _load_toml_spec(
+            Path(target),
+            label=label,
+            normalize=normalize,
+            rebalance=rebalance,
+            drift_band=drift_band,
+            initial_capital=initial_capital,
+            fee_bps=fee_bps,
+            slippage_bps=slippage_bps,
+            fractional=fractional,
+            contribution=contribution,
+            benchmark=benchmark,
+        )
+        return spec.name, spec
+
+    spec = _parse_inline_spec(
+        target,
+        label=label,
+        normalize=normalize,
+        rebalance=rebalance,
+        drift_band=drift_band,
+        initial_capital=initial_capital,
+        fee_bps=fee_bps,
+        slippage_bps=slippage_bps,
+        fractional=fractional,
+        contribution=contribution,
+        benchmark=benchmark,
+    )
+    return spec.name, spec
+
+
+def parse_date(raw: str | None) -> datetime.date | None:
+    """Parse an ISO-8601 YYYY-MM-DD date string."""
+    if raw is None:
+        return None
+    try:
+        return datetime.date.fromisoformat(raw.strip())
+    except ValueError as err:
+        raise DoyajiError(
+            "INVALID_DATE",
+            f"Invalid date '{raw}'. Expected YYYY-MM-DD.",
+            hint="Use ISO format such as 2020-01-01.",
+        ) from err
+
+
+def parse_rolling(raw: str | None) -> tuple[int, ...]:
+    """Parse a comma-separated list of rolling window years, e.g. '3,5,10'."""
+    if not raw:
+        return ()
+
+    years: list[int] = []
+    for token in raw.split(","):
+        cleaned = token.strip()
+        if not cleaned:
+            continue
+        try:
+            value = int(cleaned)
+        except ValueError as err:
+            raise DoyajiError(
+                "INVALID_ROLLING",
+                f"Invalid rolling year '{cleaned}'.",
+                hint="Pass positive integers separated by commas, e.g. --rolling 3,5,10.",
+            ) from err
+        if value <= 0:
+            raise DoyajiError("INVALID_ROLLING", f"Rolling year must be positive (got {value}).")
+        years.append(value)
+    return tuple(years)
+
+
+def parse_include(raw: str | None) -> tuple[bool, bool]:
+    """Parse --include flags ('series', 'trades') into (include_series, include_trades)."""
+    if not raw:
+        return False, False
+
+    allowed = {"series", "trades"}
+    selected = {part.strip().lower() for part in raw.split(",") if part.strip()}
+    unknown = selected - allowed
+    if unknown:
+        raise DoyajiError(
+            "INVALID_INCLUDE",
+            f"Unknown --include values: {', '.join(sorted(unknown))}.",
+            hint="Supported values: series, trades.",
+        )
+    return "series" in selected, "trades" in selected
+
+
+def parse_tickers(raw: str | None) -> tuple[str, ...]:
+    """Parse a comma-separated ticker list."""
+    if not raw:
+        return ()
+    return tuple(t.strip().upper() for t in raw.split(",") if t.strip())
+
+
+def _split_label(raw: str) -> tuple[str | None, str]:
+    text = raw.strip()
+    if "=" not in text:
+        return None, text
+    head, tail = text.split("=", 1)
+    if head.strip() and tail.strip() and ":" not in head and "/" not in head:
+        return head.strip(), tail.strip()
+    return None, text
+
+
+def _is_python_target(target: str) -> bool:
+    return ".py:" in target
+
+
+def _is_toml_target(target: str) -> bool:
+    return target.endswith(".toml") or Path(target).is_file()
+
+
+def _load_python_strategy(
+    target: str,
+    *,
+    label: str | None,
+    tickers: Sequence[str],
+) -> Strategy:
+    file_part, symbol_name = target.rsplit(":", 1)
+    path = Path(file_part).expanduser().resolve()
+    if not path.is_file():
+        raise DoyajiError(
+            "STRATEGY_FILE_NOT_FOUND",
+            f"Strategy file not found: {path}",
+            hint="Verify the path in <file.py>:<SymbolName>.",
+        )
+
+    mod_spec = spec_from_file_location(path.stem, path)
+    if mod_spec is None or mod_spec.loader is None:
+        raise DoyajiError("STRATEGY_LOAD_FAILED", f"Could not load Python module: {path}")
+
+    module = module_from_spec(mod_spec)
+    mod_spec.loader.exec_module(module)
+
+    if not hasattr(module, symbol_name):
+        raise DoyajiError(
+            "STRATEGY_SYMBOL_NOT_FOUND",
+            f"Symbol '{symbol_name}' was not found in {path.name}.",
+            hint="Pass the exact class or function name after ':'.",
+        )
+
+    obj = getattr(module, symbol_name)
+    instance = obj() if inspect.isclass(obj) else obj
+    return adapt(instance, name=label or symbol_name, tickers=tickers)
+
+
+def _load_toml_spec(
+    path: Path,
+    *,
+    label: str | None,
+    normalize: bool,
+    rebalance: Rebalance | None,
+    drift_band: float | None,
+    initial_capital: float | None,
+    fee_bps: float | None,
+    slippage_bps: float | None,
+    fractional: bool | None,
+    contribution: Contribution | None,
+    benchmark: str | None,
+) -> PortfolioSpec:
+    resolved = path.expanduser()
+    if not resolved.is_file():
+        raise DoyajiError(
+            "CONFIG_NOT_FOUND",
+            f"Portfolio config file not found: {resolved}",
+            hint="Create one with `doyaji init portfolio.toml` or pass inline weights.",
+        )
+
+    try:
+        spec = msgspec.toml.decode(resolved.read_bytes(), type=PortfolioSpec, strict=False)
+    except (msgspec.DecodeError, msgspec.ValidationError) as err:
+        raise DoyajiError(
+            "INVALID_CONFIG",
+            f"Failed to parse {resolved}: {err}",
+            hint="Run `doyaji schema portfolio` to inspect valid TOML fields.",
+        ) from err
+
+    updated = msgspec.structs.replace(
+        spec,
+        name=label or spec.name,
+        rebalance=rebalance if rebalance is not None else spec.rebalance,
+        drift_band=drift_band if drift_band is not None else spec.drift_band,
+        initial_capital=initial_capital if initial_capital is not None else spec.initial_capital,
+        fee_bps=fee_bps if fee_bps is not None else spec.fee_bps,
+        slippage_bps=slippage_bps if slippage_bps is not None else spec.slippage_bps,
+        fractional=fractional if fractional is not None else spec.fractional,
+        contribution=contribution if contribution is not None else spec.contribution,
+        benchmark=benchmark if benchmark is not None else spec.benchmark,
+    )
+    return updated.validated(normalize=normalize)
+
+
+def _parse_inline_spec(
+    target: str,
+    *,
+    label: str | None,
+    normalize: bool,
+    rebalance: Rebalance | None,
+    drift_band: float | None,
+    initial_capital: float | None,
+    fee_bps: float | None,
+    slippage_bps: float | None,
+    fractional: bool | None,
+    contribution: Contribution | None,
+    benchmark: str | None,
+) -> PortfolioSpec:
+    weights: dict[str, float] = {}
+    for item in target.split(","):
+        cleaned = item.strip()
+        if not cleaned:
+            continue
+        if ":" not in cleaned:
+            raise DoyajiError(
+                "INVALID_SPEC",
+                f"Invalid inline allocation item '{cleaned}'.",
+                hint="Use TICKER:WEIGHT pairs like 'VOO:60,VGIT:40' or pass a .toml file.",
+            )
+        raw_ticker, raw_weight = cleaned.split(":", 1)
+        try:
+            value = float(raw_weight.strip())
+        except ValueError as err:
+            raise DoyajiError(
+                "INVALID_WEIGHT",
+                f"Invalid numeric weight '{raw_weight}' for '{raw_ticker}'.",
+            ) from err
+        ticker = raw_ticker.strip().upper()
+        weights[ticker] = weights.get(ticker, 0.0) + value
+
+    total = sum(weights.values())
+    if not normalize and 1.0 < total <= 100.0 + 1e-6 and all(v > 1.0 for v in weights.values()):
+        weights = {k: v / 100.0 for k, v in weights.items()}
+
+    spec = PortfolioSpec(
+        name=label or _default_inline_name(weights),
+        weights=weights,
+        rebalance=rebalance or Rebalance.QUARTERLY,
+        drift_band=drift_band,
+        initial_capital=initial_capital if initial_capital is not None else 100_000.0,
+        fee_bps=fee_bps if fee_bps is not None else 0.0,
+        slippage_bps=slippage_bps if slippage_bps is not None else 0.0,
+        fractional=fractional if fractional is not None else True,
+        contribution=contribution,
+        benchmark=benchmark,
+    )
+    return spec.validated(normalize=normalize)
+
+
+def _default_inline_name(weights: dict[str, float]) -> str:
+    parts = [f"{ticker}:{round(weight * 100):g}" for ticker, weight in weights.items()]
+    return ",".join(parts[:4]) + (",..." if len(parts) > 4 else "")
