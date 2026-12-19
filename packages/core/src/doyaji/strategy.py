@@ -1,0 +1,211 @@
+from __future__ import annotations
+
+import datetime
+from collections.abc import Callable, Mapping, Sequence
+from typing import Protocol, runtime_checkable
+
+import numpy as np
+from numpy.typing import NDArray
+
+from doyaji.account import Account
+from doyaji.models import Cadence, DoyajiError, Rebalance, Trade
+
+
+class Context(Protocol):
+    """Look-ahead guarded market and account view passed to strategies on each bar."""
+
+    @property
+    def date(self) -> datetime.date: ...
+
+    @property
+    def tickers(self) -> tuple[str, ...]: ...
+
+    @property
+    def account(self) -> Account: ...
+
+    def price(self, ticker: str) -> float: ...
+
+    def prices(self) -> dict[str, float]: ...
+
+    def history(self, ticker: str, window: int | None = None) -> NDArray[np.float64]: ...
+
+    def buy(self, ticker: str, shares: float) -> Trade: ...
+
+    def sell(self, ticker: str, shares: float) -> Trade: ...
+
+    def rebalance(self, target_weights: Mapping[str, float]) -> list[Trade]: ...
+
+
+@runtime_checkable
+class Strategy(Protocol):
+    """Pluggable backtest strategy invoked once per trading bar."""
+
+    def on_bar(self, ctx: Context) -> None: ...
+
+
+type WeightFn = Callable[[Context], Mapping[str, float] | None]
+
+
+class Allocation:
+    """Target-weight portfolio strategy supporting periodic and drift-band rebalancing."""
+
+    def __init__(
+        self,
+        weights: Mapping[str, float],
+        *,
+        rebalance: Rebalance | str = Rebalance.QUARTERLY,
+        drift_band: float | None = None,
+        name: str = "allocation",
+        normalize: bool = False,
+    ) -> None:
+        self.weights = _validate_weights(weights, normalize=normalize)
+        self.rebalance = Rebalance(rebalance)
+        self.drift_band = _validate_drift_band(drift_band)
+        self.name = name
+        self.tickers = tuple(self.weights.keys())
+        self._last_date: datetime.date | None = None
+        self._initialized = False
+
+    def on_bar(self, ctx: Context) -> None:
+        should_rebalance = not self._initialized or _should_rebalance(
+            self._last_date,
+            ctx.date,
+            self.rebalance,
+            self.drift_band,
+            self.weights,
+            ctx.account.weights(ctx.prices()),
+        )
+
+        if should_rebalance:
+            ctx.rebalance(self.weights)
+            self._initialized = True
+
+        self._last_date = ctx.date
+
+
+def buy_and_hold(
+    weights: Mapping[str, float],
+    *,
+    name: str = "buy_and_hold",
+    normalize: bool = False,
+) -> Allocation:
+    """Create an Allocation strategy that invests once without further rebalancing."""
+    return Allocation(weights, rebalance=Rebalance.NONE, name=name, normalize=normalize)
+
+
+def adapt(
+    strategy: Strategy | WeightFn,
+    *,
+    name: str | None = None,
+    tickers: Sequence[str] = (),
+) -> Strategy:
+    """Normalize a Strategy object or plain weight-returning function into a Strategy."""
+    if isinstance(strategy, Strategy):
+        return strategy
+
+    if callable(strategy):
+        label = name or getattr(strategy, "__name__", "strategy")
+        declared = tuple(t.strip().upper() for t in tickers if t.strip())
+        return _CallableStrategy(strategy, name=label, tickers=declared)
+
+    raise DoyajiError(
+        "INVALID_STRATEGY",
+        f"Expected a Strategy object or callable, got {type(strategy).__name__}.",
+    )
+
+
+def period_changed(
+    prev: datetime.date | None,
+    current: datetime.date,
+    cadence: Rebalance | Cadence,
+) -> bool:
+    """Return True when current falls into a new calendar period relative to prev."""
+    if prev is None or cadence is Rebalance.NONE:
+        return False
+
+    if cadence in (Rebalance.MONTHLY, Cadence.MONTHLY):
+        return (current.year, current.month) != (prev.year, prev.month)
+
+    if cadence in (Rebalance.QUARTERLY, Cadence.QUARTERLY):
+        return (current.year, (current.month - 1) // 3) != (prev.year, (prev.month - 1) // 3)
+
+    if cadence in (Rebalance.YEARLY, Cadence.YEARLY):
+        return current.year != prev.year
+
+    return False
+
+
+class _CallableStrategy:
+    def __init__(self, fn: WeightFn, *, name: str, tickers: tuple[str, ...]) -> None:
+        self._fn = fn
+        self.name = name
+        self.tickers = tickers
+
+    def on_bar(self, ctx: Context) -> None:
+        target = self._fn(ctx)
+        if target is not None:
+            ctx.rebalance(target)
+
+
+def _should_rebalance(
+    prev_date: datetime.date | None,
+    current_date: datetime.date,
+    rebalance: Rebalance,
+    drift_band: float | None,
+    target_weights: Mapping[str, float],
+    actual_weights: Mapping[str, float],
+) -> bool:
+    if period_changed(prev_date, current_date, rebalance):
+        return True
+
+    if drift_band is None:
+        return False
+
+    return _max_drift(target_weights, actual_weights) >= drift_band
+
+
+def _max_drift(
+    target_weights: Mapping[str, float],
+    actual_weights: Mapping[str, float],
+) -> float:
+    keys = set(target_weights.keys()) | set(actual_weights.keys())
+    if not keys:
+        return 0.0
+    return max(abs(actual_weights.get(k, 0.0) - target_weights.get(k, 0.0)) for k in keys)
+
+
+def _validate_weights(weights: Mapping[str, float], *, normalize: bool) -> dict[str, float]:
+    if not weights:
+        raise DoyajiError("EMPTY_WEIGHTS", "Allocation weights cannot be empty.")
+
+    cleaned: dict[str, float] = {}
+    for raw_ticker, value in weights.items():
+        ticker = raw_ticker.strip().upper()
+        if not ticker:
+            raise DoyajiError("INVALID_TICKER", "Ticker symbol cannot be blank.")
+        if value < 0:
+            raise DoyajiError("NEGATIVE_WEIGHT", f"Weight for '{ticker}' must be non-negative.")
+        if value > 0:
+            cleaned[ticker] = cleaned.get(ticker, 0.0) + float(value)
+
+    total = sum(cleaned.values())
+    if total <= 0:
+        raise DoyajiError("ZERO_WEIGHTS", "At least one ticker must have a positive weight.")
+    if normalize:
+        return {k: v / total for k, v in cleaned.items()}
+    if total > 1.0 + 1e-6:
+        raise DoyajiError(
+            "WEIGHTS_EXCEED_ONE",
+            f"Weights sum to {total:.4f}, which exceeds 1.0.",
+            hint="Pass normalize=True or adjust weights so their sum is <= 1.0.",
+        )
+    return cleaned
+
+
+def _validate_drift_band(drift_band: float | None) -> float | None:
+    if drift_band is not None and not (0.0 < drift_band < 1.0):
+        raise DoyajiError(
+            "INVALID_DRIFT_BAND",
+            f"drift_band must be between 0 and 1 (got {drift_band}).",
+        )
+    return drift_band
