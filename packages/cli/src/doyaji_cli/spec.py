@@ -134,6 +134,35 @@ def parse_tickers(raw: str | None) -> tuple[str, ...]:
     return tuple(t.strip().upper() for t in raw.split(",") if t.strip())
 
 
+def parse_proxies(raw: Sequence[str] | None) -> dict[str, tuple[str, ...]]:
+    """Parse proxy specs like ['GLDM=GLD,GC=F', 'VOO=SPY'] into a ticker-to-chain map."""
+    if not raw:
+        return {}
+
+    result: dict[str, tuple[str, ...]] = {}
+    for entry in raw:
+        for chunk in entry.split(";"):
+            text = chunk.strip()
+            if not text:
+                continue
+            if "=" not in text:
+                raise DoyajiError(
+                    "INVALID_PROXY",
+                    f"Invalid proxy specification '{text}'.",
+                    hint="Use TARGET=PROXY1,PROXY2 format, e.g. --proxy GLDM=GLD,GC=F.",
+                )
+            target_raw, chain_raw = text.split("=", 1)
+            target = target_raw.strip().upper()
+            chain = tuple(t.strip().upper() for t in chain_raw.split(",") if t.strip())
+            if not target or not chain:
+                raise DoyajiError(
+                    "INVALID_PROXY",
+                    f"Proxy specification '{text}' requires both target and fallback tickers.",
+                )
+            result[target] = chain
+    return result
+
+
 def _split_label(raw: str) -> tuple[str | None, str]:
     text = raw.strip()
     if "=" not in text:

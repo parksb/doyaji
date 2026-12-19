@@ -32,6 +32,7 @@ _VALIDATION_CODES = frozenset(
         "INVALID_WEIGHT",
         "INVALID_CONFIG",
         "INVALID_STRATEGY",
+        "INVALID_PROXY",
         "CONFIG_NOT_FOUND",
         "STRATEGY_FILE_NOT_FOUND",
         "STRATEGY_SYMBOL_NOT_FOUND",
@@ -81,6 +82,7 @@ def run(
     monthly_add: float | None = None,
     benchmark: str | None = None,
     tickers: str | None = None,
+    proxy: tuple[str, ...] = (),
     rolling: str | None = None,
     normalize: bool = False,
     include: str | None = None,
@@ -107,6 +109,7 @@ def run(
             monthly_add=monthly_add,
             benchmark=benchmark,
             tickers=tickers,
+            proxy=proxy,
             rolling=rolling,
             normalize=normalize,
             include=include,
@@ -137,6 +140,7 @@ def compare(
     monthly_add: float | None = None,
     benchmark: str | None = None,
     tickers: str | None = None,
+    proxy: tuple[str, ...] = (),
     rolling: str | None = None,
     normalize: bool = False,
     include: str | None = None,
@@ -163,6 +167,7 @@ def compare(
             monthly_add=monthly_add,
             benchmark=benchmark,
             tickers=tickers,
+            proxy=proxy,
             rolling=rolling,
             normalize=normalize,
             include=include,
@@ -274,6 +279,7 @@ def _run_impl(
     monthly_add: float | None,
     benchmark: str | None,
     tickers: str | None,
+    proxy: tuple[str, ...],
     rolling: str | None,
     normalize: bool,
     include: str | None,
@@ -290,6 +296,7 @@ def _run_impl(
     from doyaji_cli.spec import (
         parse_date,
         parse_include,
+        parse_proxies,
         parse_rolling,
         parse_scenario,
         parse_tickers,
@@ -297,6 +304,7 @@ def _run_impl(
 
     rebal_enum = Rebalance(rebalance) if rebalance is not None else None
     extra_tickers = parse_tickers(tickers)
+    proxy_map = parse_proxies(proxy)
     label, scenario = parse_scenario(
         target,
         normalize=normalize,
@@ -326,6 +334,7 @@ def _run_impl(
     result = run_backtest(
         scenario,
         tickers=extra_tickers,
+        proxies=proxy_map or None,
         start=start_date,
         end=end_date,
         initial_capital=capital,
@@ -361,6 +370,7 @@ def _compare_impl(
     monthly_add: float | None,
     benchmark: str | None,
     tickers: str | None,
+    proxy: tuple[str, ...],
     rolling: str | None,
     normalize: bool,
     include: str | None,
@@ -377,6 +387,7 @@ def _compare_impl(
     from doyaji_cli.spec import (
         parse_date,
         parse_include,
+        parse_proxies,
         parse_rolling,
         parse_scenario,
         parse_tickers,
@@ -391,6 +402,7 @@ def _compare_impl(
 
     rebal_enum = Rebalance(rebalance) if rebalance is not None else None
     extra_tickers = parse_tickers(tickers)
+    proxy_map = parse_proxies(proxy)
     scenarios = {}
     for raw in targets:
         label, scenario = parse_scenario(
@@ -424,6 +436,7 @@ def _compare_impl(
     comparison = compare_backtests(
         scenarios,
         tickers=extra_tickers,
+        proxies=proxy_map or None,
         start=start_date,
         end=end_date,
         initial_capital=capital,

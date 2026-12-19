@@ -30,6 +30,7 @@ def run(
     *,
     prices: PriceFrame | None = None,
     tickers: Sequence[str] = (),
+    proxies: Mapping[str, Sequence[str]] | None = None,
     start: datetime.date | None = None,
     end: datetime.date | None = None,
     initial_capital: float | None = None,
@@ -51,6 +52,7 @@ def run(
     cfg = _resolve_config(
         strategy,
         tickers=tickers,
+        proxies=proxies,
         start=start,
         end=end,
         initial_capital=initial_capital,
@@ -68,6 +70,7 @@ def run(
         cfg.benchmark,
         cfg.start,
         cfg.end,
+        proxies=cfg.proxies,
         provider=provider,
         offline=offline,
         refresh=refresh,
@@ -87,6 +90,7 @@ def compare(
     *,
     prices: PriceFrame | None = None,
     tickers: Sequence[str] = (),
+    proxies: Mapping[str, Sequence[str]] | None = None,
     start: datetime.date | None = None,
     end: datetime.date | None = None,
     initial_capital: float | None = None,
@@ -112,6 +116,7 @@ def compare(
         _resolve_config(
             item,
             tickers=tickers,
+            proxies=proxies,
             start=start,
             end=end,
             initial_capital=initial_capital,
@@ -127,6 +132,7 @@ def compare(
     ]
 
     all_tickers = _collect_tickers(configs)
+    all_proxies = _collect_proxies(configs)
     resolved_start = start or min(c.start for c in configs)
     resolved_end = end or max(c.end for c in configs)
     resolved_benchmark = benchmark or next((c.benchmark for c in configs if c.benchmark), None)
@@ -136,6 +142,7 @@ def compare(
         resolved_benchmark,
         resolved_start,
         resolved_end,
+        proxies=all_proxies,
         provider=provider,
         offline=offline,
         refresh=refresh,
@@ -228,6 +235,7 @@ class _RunConfig:
         name: str,
         strategy: Strategy,
         tickers: tuple[str, ...],
+        proxies: dict[str, tuple[str, ...]],
         start: datetime.date,
         end: datetime.date,
         initial_capital: float,
@@ -241,6 +249,7 @@ class _RunConfig:
         self.name = name
         self.strategy = strategy
         self.tickers = tickers
+        self.proxies = proxies
         self.start = start
         self.end = end
         self.initial_capital = initial_capital
@@ -256,6 +265,7 @@ def _resolve_config(
     raw: ScenarioInput,
     *,
     tickers: Sequence[str],
+    proxies: Mapping[str, Sequence[str]] | None,
     start: datetime.date | None,
     end: datetime.date | None,
     initial_capital: float | None,
@@ -279,10 +289,12 @@ def _resolve_config(
             name=name or spec.name,
         )
         resolved_tickers = _merge_tickers(list(spec.weights.keys()), tickers)
+        merged_proxies = _merge_proxies(spec.proxies, proxies)
         return _RunConfig(
             name=name or spec.name,
             strategy=strategy,
             tickers=resolved_tickers,
+            proxies=merged_proxies,
             start=start or spec.start or default_start,
             end=end or spec.end or today,
             initial_capital=initial_capital
@@ -305,6 +317,7 @@ def _resolve_config(
         name=str(resolved_name),
         strategy=adapted,
         tickers=resolved_tickers,
+        proxies=_merge_proxies(None, proxies),
         start=start or default_start,
         end=end or today,
         initial_capital=initial_capital if initial_capital is not None else 100_000.0,
@@ -416,6 +429,7 @@ def _load_scenario_prices(
     start: datetime.date,
     end: datetime.date,
     *,
+    proxies: Mapping[str, Sequence[str]] | None,
     provider: Provider | None,
     offline: bool,
     refresh: bool,
@@ -428,6 +442,7 @@ def _load_scenario_prices(
         needed,
         start,
         end,
+        proxies=proxies,
         provider=provider,
         offline=offline,
         refresh=refresh,
@@ -452,6 +467,31 @@ def _collect_tickers(configs: Sequence[_RunConfig]) -> tuple[str, ...]:
                 seen.add(ticker)
                 ordered.append(ticker)
     return tuple(ordered)
+
+
+def _collect_proxies(configs: Sequence[_RunConfig]) -> dict[str, tuple[str, ...]]:
+    merged: dict[str, tuple[str, ...]] = {}
+    for cfg in configs:
+        for ticker, chain in cfg.proxies.items():
+            if ticker not in merged:
+                merged[ticker] = chain
+    return merged
+
+
+def _merge_proxies(
+    base: Mapping[str, Sequence[str]] | None,
+    override: Mapping[str, Sequence[str]] | None,
+) -> dict[str, tuple[str, ...]]:
+    merged: dict[str, tuple[str, ...]] = {}
+    for source in (base, override):
+        if not source:
+            continue
+        for raw_key, raw_chain in source.items():
+            key = raw_key.strip().upper()
+            chain = tuple(t.strip().upper() for t in raw_chain if t.strip())
+            if key and chain:
+                merged[key] = chain
+    return merged
 
 
 def _merge_tickers(first: Sequence[str], second: Sequence[str]) -> tuple[str, ...]:

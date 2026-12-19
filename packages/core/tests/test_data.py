@@ -121,3 +121,54 @@ def test_cache_hit_does_not_import_yfinance_or_pandas(tmp_path: Path) -> None:
     load(["VOO"], date(2024, 1, 1), date(2024, 1, 5), offline=True, cache_path=cache_db)
     assert "yfinance" not in sys.modules
     assert "pandas" not in sys.modules
+
+
+def test_proxy_chain_back_adjusts_seamlessly_and_tracks_provenance(tmp_path: Path) -> None:
+    cache_db = tmp_path / "prices.db"
+    provider = FakeProvider(
+        {
+            "GLDM": {
+                date(2024, 1, 5): 40.0,
+                date(2024, 1, 6): 44.0,
+            },
+            "GLD": {
+                date(2024, 1, 3): 160.0,
+                date(2024, 1, 4): 180.0,
+                date(2024, 1, 5): 200.0,
+            },
+            "GOLD": {
+                date(2024, 1, 1): 800.0,
+                date(2024, 1, 2): 1600.0,
+                date(2024, 1, 3): 1600.0,
+            },
+        }
+    )
+
+    frame = load(
+        ["GLDM"],
+        date(2024, 1, 1),
+        date(2024, 1, 6),
+        proxies={"GLDM": ["GLD", "GOLD"]},
+        provider=provider,
+        cache_path=cache_db,
+    )
+
+    assert len(frame) == 6
+    assert frame.series("GLDM").tolist() == pytest.approx([16.0, 32.0, 32.0, 36.0, 40.0, 44.0])
+    assert frame.provenance["GLDM"] == (
+        "GOLD:2024-01-01..2024-01-02",
+        "GLD:2024-01-03..2024-01-04",
+        "GLDM:2024-01-05..2024-01-06",
+    )
+
+
+def test_proxy_rejects_self_reference(tmp_path: Path) -> None:
+    with pytest.raises(DoyajiError) as exc_info:
+        load(
+            ["GLDM"],
+            date(2024, 1, 1),
+            date(2024, 1, 6),
+            proxies={"GLDM": ["GLDM"]},
+            cache_path=tmp_path / "prices.db",
+        )
+    assert exc_info.value.code == "INVALID_PROXY"

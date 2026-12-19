@@ -33,12 +33,13 @@ def load(
     start: date,
     end: date,
     *,
+    proxies: Mapping[str, Sequence[str]] | None = None,
     provider: Provider | None = None,
     offline: bool = False,
     refresh: bool = False,
     cache_path: Path | None = None,
 ) -> PriceFrame:
-    """Load aligned daily adjusted close prices using the local SQLite WAL cache."""
+    """Load aligned daily adjusted close prices with optional proxy chain back-adjusting."""
     if start >= end:
         raise DoyajiError(
             "INVALID_DATE_RANGE",
@@ -49,31 +50,34 @@ def load(
     if not ordered:
         raise DoyajiError("EMPTY_TICKERS", "At least one ticker is required.")
 
+    proxy_map = _normalize_proxies(proxies)
     path = cache_path or default_cache_path()
     active_provider = provider or _YahooProvider()
     raw_series: dict[str, dict[date, float]] = {}
+    segments_by_ticker: dict[str, list[tuple[str, date, date]]] = {}
 
     with _connect(path) as conn:
         for ticker in ordered:
-            _ensure_cached(
+            series, segments = _load_series_with_proxies(
                 conn,
                 ticker,
+                proxy_map.get(ticker, ()),
                 start,
                 end,
                 provider=active_provider,
                 offline=offline,
                 refresh=refresh,
             )
-            series = _read_prices(conn, ticker, start, end)
             if not series:
                 raise DoyajiError(
                     "NO_PRICE_DATA",
                     f"No price data found for '{ticker}' between {start} and {end}.",
-                    hint="Check the ticker symbol or widen the date range.",
+                    hint="Check the ticker symbol, widen the date range, or configure proxies.",
                 )
             raw_series[ticker] = series
+            segments_by_ticker[ticker] = segments
 
-    return _align_prices(ordered, raw_series)
+    return _align_prices(ordered, raw_series, segments_by_ticker)
 
 
 def cache_status(cache_path: Path | None = None) -> list[CacheEntry]:
@@ -304,9 +308,97 @@ def _read_prices(
     return {date.fromisoformat(day): float(close) for day, close in rows}
 
 
+def _normalize_proxies(
+    proxies: Mapping[str, Sequence[str]] | None,
+) -> dict[str, tuple[str, ...]]:
+    if not proxies:
+        return {}
+
+    normalized: dict[str, tuple[str, ...]] = {}
+    for raw_target, raw_chain in proxies.items():
+        target = raw_target.strip().upper()
+        chain = _dedupe_tickers(raw_chain)
+        if target in chain:
+            raise DoyajiError(
+                "INVALID_PROXY",
+                f"Proxy chain for '{target}' cannot reference itself.",
+            )
+        if target and chain:
+            normalized[target] = chain
+    return normalized
+
+
+def _load_series_with_proxies(
+    conn: sqlite3.Connection,
+    ticker: str,
+    proxy_chain: tuple[str, ...],
+    start: date,
+    end: date,
+    *,
+    provider: Provider,
+    offline: bool,
+    refresh: bool,
+) -> tuple[dict[date, float], list[tuple[str, date, date]]]:
+    _ensure_cached(conn, ticker, start, end, provider=provider, offline=offline, refresh=refresh)
+    stitched = _read_prices(conn, ticker, start, end)
+    segments: list[tuple[str, date, date]] = (
+        [(ticker, min(stitched), max(stitched))] if stitched else []
+    )
+
+    for proxy in proxy_chain:
+        if stitched and min(stitched) <= start:
+            break
+
+        fetch_end = min(stitched) if stitched else end
+        _ensure_cached(
+            conn,
+            proxy,
+            start,
+            fetch_end,
+            provider=provider,
+            offline=offline,
+            refresh=refresh,
+        )
+        proxy_series = _read_prices(conn, proxy, start, fetch_end)
+        if not proxy_series:
+            continue
+
+        if not stitched:
+            stitched = dict(proxy_series)
+            segments = [(proxy, min(stitched), max(stitched))]
+            continue
+
+        earliest = min(stitched)
+        earlier_dates = [d for d in proxy_series if d < earliest]
+        if not earlier_dates:
+            continue
+
+        anchor = _find_anchor_date(proxy_series, earliest)
+        if anchor is None:
+            continue
+
+        ratio = stitched[earliest] / proxy_series[anchor]
+        for day in earlier_dates:
+            stitched[day] = proxy_series[day] * ratio
+        segments.insert(0, (proxy, min(earlier_dates), max(earlier_dates)))
+
+    return stitched, segments
+
+
+def _find_anchor_date(series: Mapping[date, float], target: date) -> date | None:
+    if target in series:
+        return target
+
+    before = [d for d in series if d < target]
+    if before:
+        return max(before)
+    return None
+
+
 def _align_prices(
     tickers: tuple[str, ...],
     raw_series: Mapping[str, Mapping[date, float]],
+    segments_by_ticker: Mapping[str, Sequence[tuple[str, date, date]]],
 ) -> PriceFrame:
     common_start = max(min(series.keys()) for series in raw_series.values())
     all_dates = sorted({d for series in raw_series.values() for d in series if d >= common_start})
@@ -320,15 +412,20 @@ def _align_prices(
 
     matrix = np.empty((len(all_dates), len(tickers)), dtype=np.float64)
     provenance: dict[str, tuple[str, ...]] = {}
+    win_start, win_end = all_dates[0], all_dates[-1]
 
     for col, ticker in enumerate(tickers):
         series = raw_series[ticker]
-        last_price = _last_price_on_or_before(series, all_dates[0])
+        last_price = _last_price_on_or_before(series, win_start)
         for row, day in enumerate(all_dates):
             if day in series:
                 last_price = series[day]
             matrix[row, col] = last_price
-        provenance[ticker] = (f"{ticker}:{all_dates[0].isoformat()}..{all_dates[-1].isoformat()}",)
+        provenance[ticker] = _clip_provenance(
+            segments_by_ticker.get(ticker, ()),
+            win_start,
+            win_end,
+        )
 
     return PriceFrame(
         dates=tuple(all_dates),
@@ -336,6 +433,20 @@ def _align_prices(
         prices=matrix,
         provenance=provenance,
     )
+
+
+def _clip_provenance(
+    segments: Sequence[tuple[str, date, date]],
+    win_start: date,
+    win_end: date,
+) -> tuple[str, ...]:
+    clipped: list[str] = []
+    for source, seg_start, seg_end in segments:
+        lo = max(seg_start, win_start)
+        hi = min(seg_end, win_end)
+        if lo <= hi:
+            clipped.append(f"{source}:{lo.isoformat()}..{hi.isoformat()}")
+    return tuple(clipped)
 
 
 def _last_price_on_or_before(series: Mapping[date, float], target: date) -> float:

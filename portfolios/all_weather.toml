@@ -11,3 +11,6 @@ TLT = 0.40
 IEF = 0.15
 GLD = 0.075
 DBC = 0.075
+
+[proxies]
+VTI = ["SPY"]
