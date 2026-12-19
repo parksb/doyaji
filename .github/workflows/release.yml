@@ -62,7 +62,9 @@ jobs:
           name: pypi-dist
           path: dist
       - uses: astral-sh/setup-uv@v5
-      - run: uv publish dist/doyaji_core-*
+        with:
+          enable-cache: false
+      - run: uv publish --check-url https://pypi.org/simple dist/doyaji_core-*
 
   publish-cli:
     needs: [build-pypi, publish-core]
@@ -77,14 +79,16 @@ jobs:
           name: pypi-dist
           path: dist
       - uses: astral-sh/setup-uv@v5
-      - run: uv publish dist/doyaji_cli-*
+        with:
+          enable-cache: false
+      - run: uv publish --check-url https://pypi.org/simple dist/doyaji_cli-*
 
   build-homebrew:
     needs: verify
     strategy:
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             arch: arm64
           - os: macos-15-intel
             arch: x86_64
@@ -160,5 +164,9 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Formula/doyaji.rb
-          git commit -m "doyaji ${VERSION}"
-          git push
+          if git diff --cached --quiet; then
+            echo "Formula already up to date."
+          else
+            git commit -m "doyaji ${VERSION}"
+            git push
+          fi
