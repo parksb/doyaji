@@ -167,6 +167,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "Formula already up to date."
           else
-            git commit -m "doyaji ${VERSION}"
+            git commit -m "doyaji: v${VERSION}"
             git push
           fi
