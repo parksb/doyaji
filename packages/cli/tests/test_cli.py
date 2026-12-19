@@ -247,6 +247,10 @@ def test_cli_html_and_plot_behavior(tmp_path: Path) -> None:
             "2020-01-02",
             "--end",
             "2023-12-29",
+            "--benchmark",
+            "SPY",
+            "--rolling",
+            "1,3",
             "--offline",
             "--html",
             str(report_path),
@@ -256,8 +260,21 @@ def test_cli_html_and_plot_behavior(tmp_path: Path) -> None:
     )
     if res.returncode == 0:
         assert report_path.is_file()
-        assert "Doyaji Backtest Report" in report_path.read_text(encoding="utf-8")
-        assert json.loads(res.stdout)["series"] == []
+        html_doc = report_path.read_text(encoding="utf-8")
+        json_doc = json.loads(res.stdout)
+        assert json_doc["series"] == []
+        assert json_doc["execution"]["rebalance"] == "quarterly"
+        assert "VOO" in json_doc["correlations"]
+        for expected in (
+            "Doyaji Backtest Tear-Sheet",
+            "Risk, Tail &amp; Benchmark Metrics",
+            "Strategy Configuration &amp; Execution",
+            "Rolling Window Risk",
+            "Monthly Returns",
+            "Asset Correlations",
+            "Log",
+        ):
+            assert expected in html_doc
     else:
         assert res.returncode == 1
         assert json.loads(res.stderr)["error"]["code"] == "MISSING_OPTIONAL_DEPENDENCY"
