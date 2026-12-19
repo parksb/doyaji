@@ -1,6 +1,6 @@
 [project]
 name = "doyaji-core"
-version = "0.2.0"
+version = "0.1.0"
 description = "Headless multi-asset portfolio and strategy backtesting engine"
 readme = "README.md"
 license = "MIT"

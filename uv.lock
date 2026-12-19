@@ -217,7 +217,7 @@ wheels = [
 
 [[package]]
 name = "doyaji-cli"
-version = "0.2.0"
+version = "0.1.0"
 source = { editable = "packages/cli" }
 dependencies = [
     { name = "cyclopts" },
@@ -243,7 +243,7 @@ provides-extras = ["charts"]
 
 [[package]]
 name = "doyaji-core"
-version = "0.2.0"
+version = "0.1.0"
 source = { editable = "packages/core" }
 dependencies = [
     { name = "msgspec", extra = ["toml"] },

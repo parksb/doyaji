@@ -33,7 +33,7 @@ from doyaji.models import (
 )
 from doyaji.strategy import Allocation, Composite, Context, Strategy, WeightFn, adapt, buy_and_hold
 
-__version__ = "0.2.0"
+__version__ = "0.1.0"
 
 __all__ = [
     "Account",
