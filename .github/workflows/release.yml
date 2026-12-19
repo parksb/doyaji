@@ -95,12 +95,12 @@ jobs:
       - run: uv python install 3.13
       - name: Build offline macOS wheelhouse tarball
         run: |
-          VERSION=$(uv run --no-sync python -c "import tomllib; print(tomllib.load(open('packages/cli/pyproject.toml','rb'))['project']['version'])")
+          VERSION=$(uv run --no-project --python 3.13 python -c "import tomllib; print(tomllib.load(open('packages/cli/pyproject.toml','rb'))['project']['version'])")
           ROOT="doyaji-v${VERSION}-${{ matrix.arch }}"
           mkdir -p "${ROOT}/wheels"
           uv build --package doyaji-core --wheel --out-dir "${ROOT}/wheels"
           uv build --package doyaji-cli --wheel --out-dir "${ROOT}/wheels"
-          uv run --python 3.13 --with pip python -m pip download \
+          uv run --no-project --python 3.13 --with pip python -m pip download \
             --only-binary=:all: \
             --dest "${ROOT}/wheels" \
             --find-links "${ROOT}/wheels" \
@@ -130,27 +130,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${GITHUB_REF_NAME}" \
-            release-assets/*.tar.gz \
-            release-assets/*.sha256 \
+            release-assets/doyaji-v*.tar.gz \
+            release-assets/doyaji-v*.sha256 \
+            --repo "${GITHUB_REPOSITORY}" \
             --title "${GITHUB_REF_NAME}" \
             --generate-notes
       - name: Update parksb/homebrew-x Formula
-        if: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          ARM_SHA=$(awk '{print $1}' "release-assets/doyaji-v${VERSION}-arm64.tar.gz.sha256")
-          INTEL_SHA=$(awk '{print $1}' "release-assets/doyaji-v${VERSION}-x86_64.tar.gz.sha256")
+          if [ -z "${TAP_TOKEN}" ]; then
+            echo "HOMEBREW_TAP_TOKEN not set; skipping automatic Formula update."
+            exit 0
+          fi
+          export VERSION="${GITHUB_REF_NAME#v}"
+          export ARM_SHA=$(awk '{print $1}' "release-assets/doyaji-v${VERSION}-arm64.tar.gz.sha256")
+          export INTEL_SHA=$(awk '{print $1}' "release-assets/doyaji-v${VERSION}-x86_64.tar.gz.sha256")
           git clone "https://x-access-token:${TAP_TOKEN}@github.com/parksb/homebrew-x.git" tap
           cd tap
-          python3 - <<PY
-          import pathlib, re
+          python3 - <<'PY'
+          import os, pathlib, re
           p = pathlib.Path("Formula/doyaji.rb")
           text = p.read_text(encoding="utf-8")
-          text = re.sub(r'version "[^"]+"', f'version "${VERSION}"', text, count=1)
-          text = re.sub(r'(arm64\.tar\.gz"\s+sha256 )"[^"]+"', r'\1"${ARM_SHA}"', text)
-          text = re.sub(r'(x86_64\.tar\.gz"\s+sha256 )"[^"]+"', r'\1"${INTEL_SHA}"', text)
+          text = re.sub(r'version "[^"]+"', f'version "{os.environ["VERSION"]}"', text, count=1)
+          text = re.sub(r'(arm64\.tar\.gz"\s+sha256 )"[^"]+"', rf'\1"{os.environ["ARM_SHA"]}"', text)
+          text = re.sub(r'(x86_64\.tar\.gz"\s+sha256 )"[^"]+"', rf'\1"{os.environ["INTEL_SHA"]}"', text)
           p.write_text(text, encoding="utf-8")
           PY
           git config user.name "github-actions[bot]"
