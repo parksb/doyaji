@@ -171,36 +171,21 @@ result = doyaji.run(portfolio, start=date(2015, 1, 1), benchmark="SPY")
 
 ## Using with AI Agents
 
-This repository ships [SKILL.md](SKILL.md), a compact reference designed for AI coding agents so they can run backtests through `doyaji` instead of writing ad-hoc scripts.
+This repository includes [SKILL.md](SKILL.md) so AI coding agents can run backtests through `doyaji` instead of writing ad-hoc scripts.
 
-### Installing the skill
-
-Place `SKILL.md` in your agent's skill directory:
+Install the skill with [skills](https://github.com/vercel-labs/skills):
 
 ```bash
-# Antigravity / Gemini CLI
-mkdir -p ~/.gemini/skills/doyaji
-curl -fsSL https://raw.githubusercontent.com/parksb/doyaji/main/SKILL.md \
-  -o ~/.gemini/skills/doyaji/SKILL.md
-
-# Claude Code
-mkdir -p ~/.claude/skills/doyaji
-curl -fsSL https://raw.githubusercontent.com/parksb/doyaji/main/SKILL.md \
-  -o ~/.claude/skills/doyaji/SKILL.md
-
-# Codex / project-local skill
-mkdir -p .agents/skills/doyaji
-curl -fsSL https://raw.githubusercontent.com/parksb/doyaji/main/SKILL.md \
-  -o .agents/skills/doyaji/SKILL.md
+npx skills add parksb/doyaji
 ```
 
-### Agent-friendly conventions
+When invoked by an agent:
 
-- Use `--json` for structured output without daily time-series arrays (pass `--include series,trades` only when needed).
-- Use `doyaji compare` or `doyaji sweep` to evaluate multiple scenarios in a single call.
-- Use `doyaji schema portfolio` or `doyaji schema result` to inspect exact input/output schemas.
-- Use `--dry-run` to validate configurations and `--offline` to run against cached local data without network access.
+- `--json` returns structured analytics without raw daily series (pass `--include series,trades` only when needed).
+- `doyaji compare` and `doyaji sweep` evaluate multiple scenarios in a single call.
+- `doyaji schema portfolio` and `doyaji schema result` expose input/output JSON schemas.
+- `--dry-run` validates configurations and `--offline` runs against cached local data without network access.
 
 ## License
 
-[MIT](LICENSE)
+Doyaji is distributed under the [MIT](LICENSE).
