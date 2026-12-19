@@ -83,6 +83,47 @@ class Allocation:
         self._last_date = ctx.date
 
 
+class Composite:
+    """Multi-sleeve portfolio combining independent sub-strategies with target weights."""
+
+    def __init__(
+        self,
+        sleeves: Mapping[str, Strategy | WeightFn],
+        *,
+        weights: Mapping[str, float] | None = None,
+        rebalance: Rebalance | str = Rebalance.NONE,
+        name: str = "composite",
+        normalize: bool = False,
+    ) -> None:
+        if not sleeves:
+            raise DoyajiError("EMPTY_SLEEVES", "Composite requires at least one sleeve strategy.")
+
+        adapted = {
+            label.strip(): adapt(strategy, name=label.strip())
+            for label, strategy in sleeves.items()
+        }
+        if any(not label for label in adapted):
+            raise DoyajiError("INVALID_SLEEVE", "Sleeve names cannot be blank.")
+
+        raw_weights = (
+            {label: 1.0 / len(adapted) for label in adapted}
+            if weights is None
+            else _validate_sleeve_weights(adapted, weights, normalize=normalize)
+        )
+
+        self.sleeves = adapted
+        self.weights = raw_weights
+        self.rebalance = Rebalance(rebalance)
+        self.name = name
+        self.tickers = _collect_sleeve_tickers(adapted)
+
+    def on_bar(self, ctx: Context) -> None:
+        raise DoyajiError(
+            "COMPOSITE_DIRECT_CALL",
+            "Composite strategies must be executed via doyaji.run() or doyaji.compare().",
+        )
+
+
 def buy_and_hold(
     weights: Mapping[str, float],
     *,
@@ -209,3 +250,49 @@ def _validate_drift_band(drift_band: float | None) -> float | None:
             f"drift_band must be between 0 and 1 (got {drift_band}).",
         )
     return drift_band
+
+
+def _validate_sleeve_weights(
+    sleeves: Mapping[str, Strategy],
+    weights: Mapping[str, float],
+    *,
+    normalize: bool,
+) -> dict[str, float]:
+    unknown = set(weights.keys()) - set(sleeves.keys())
+    if unknown:
+        raise DoyajiError(
+            "UNKNOWN_SLEEVE",
+            f"Weight specified for unknown sleeve(s): {', '.join(sorted(unknown))}.",
+        )
+
+    cleaned: dict[str, float] = {}
+    for label in sleeves:
+        val = float(weights.get(label, 0.0))
+        if val < 0:
+            raise DoyajiError("NEGATIVE_WEIGHT", f"Weight for sleeve '{label}' must be >= 0.")
+        cleaned[label] = val
+
+    total = sum(cleaned.values())
+    if total <= 0:
+        raise DoyajiError("ZERO_WEIGHTS", "At least one sleeve must have a positive weight.")
+    if normalize:
+        return {k: v / total for k, v in cleaned.items()}
+    if abs(total - 1.0) > 1e-6 and total > 1.0 + 1e-6:
+        raise DoyajiError(
+            "WEIGHTS_EXCEED_ONE",
+            f"Sleeve weights sum to {total:.4f}, which exceeds 1.0.",
+            hint="Pass normalize=True or adjust sleeve weights to sum to <= 1.0.",
+        )
+    return cleaned
+
+
+def _collect_sleeve_tickers(sleeves: Mapping[str, Strategy]) -> tuple[str, ...]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for strat in sleeves.values():
+        for raw in getattr(strat, "tickers", ()):
+            ticker = str(raw).strip().upper()
+            if ticker and ticker not in seen:
+                seen.add(ticker)
+                ordered.append(ticker)
+    return tuple(ordered)

@@ -30,7 +30,7 @@ from doyaji.models import (
     Trade,
     schema_for,
 )
-from doyaji.strategy import Allocation, Context, Strategy, WeightFn, adapt, buy_and_hold
+from doyaji.strategy import Allocation, Composite, Context, Strategy, WeightFn, adapt, buy_and_hold
 
 __version__ = "0.2.0"
 
@@ -41,6 +41,7 @@ __all__ = [
     "Cadence",
     "Cashflow",
     "Comparison",
+    "Composite",
     "Context",
     "Contribution",
     "CsvProvider",

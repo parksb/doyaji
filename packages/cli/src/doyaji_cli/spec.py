@@ -10,7 +10,7 @@ import msgspec
 
 from doyaji.backtest import ScenarioInput
 from doyaji.models import Cadence, Contribution, DoyajiError, PortfolioSpec, Rebalance
-from doyaji.strategy import Strategy, adapt
+from doyaji.strategy import Allocation, Composite, Strategy, adapt
 
 
 def parse_scenario(
@@ -41,7 +41,7 @@ def parse_scenario(
         return str(resolved_name), strategy
 
     if _is_toml_target(target):
-        spec = _load_toml_spec(
+        loaded = _load_toml_target(
             Path(target),
             label=label,
             normalize=normalize,
@@ -54,7 +54,7 @@ def parse_scenario(
             contribution=contribution,
             benchmark=benchmark,
         )
-        return spec.name, spec
+        return loaded.name, loaded
 
     spec = _parse_inline_spec(
         target,
@@ -215,7 +215,18 @@ def _load_python_strategy(
     return adapt(instance, name=label or symbol_name, tickers=tickers)
 
 
-def _load_toml_spec(
+class _SleeveConfig(msgspec.Struct, frozen=True):
+    weight: float
+    target: str
+
+
+class _CompositeFileSpec(msgspec.Struct, frozen=True, kw_only=True):
+    sleeves: dict[str, _SleeveConfig]
+    name: str = "composite"
+    rebalance: Rebalance = Rebalance.NONE
+
+
+def _load_toml_target(
     path: Path,
     *,
     label: str | None,
@@ -228,7 +239,7 @@ def _load_toml_spec(
     fractional: bool | None,
     contribution: Contribution | None,
     benchmark: str | None,
-) -> PortfolioSpec:
+) -> PortfolioSpec | Composite:
     resolved = path.expanduser()
     if not resolved.is_file():
         raise DoyajiError(
@@ -237,8 +248,19 @@ def _load_toml_spec(
             hint="Create one with `doyaji init portfolio.toml` or pass inline weights.",
         )
 
+    raw_bytes = resolved.read_bytes()
+    raw_doc = msgspec.toml.decode(raw_bytes)
+    if isinstance(raw_doc, dict) and "sleeves" in raw_doc:
+        return _decode_composite_toml(
+            raw_bytes,
+            base_dir=resolved.parent,
+            label=label,
+            normalize=normalize,
+            rebalance=rebalance,
+        )
+
     try:
-        spec = msgspec.toml.decode(resolved.read_bytes(), type=PortfolioSpec, strict=False)
+        spec = msgspec.toml.decode(raw_bytes, type=PortfolioSpec, strict=False)
     except (msgspec.DecodeError, msgspec.ValidationError) as err:
         raise DoyajiError(
             "INVALID_CONFIG",
@@ -259,6 +281,46 @@ def _load_toml_spec(
         benchmark=benchmark if benchmark is not None else spec.benchmark,
     )
     return updated.validated(normalize=normalize)
+
+
+def _decode_composite_toml(
+    raw_bytes: bytes,
+    *,
+    base_dir: Path,
+    label: str | None,
+    normalize: bool,
+    rebalance: Rebalance | None,
+) -> Composite:
+    try:
+        comp_spec = msgspec.toml.decode(raw_bytes, type=_CompositeFileSpec, strict=False)
+    except (msgspec.DecodeError, msgspec.ValidationError) as err:
+        raise DoyajiError("INVALID_CONFIG", f"Failed to parse composite config: {err}") from err
+
+    sleeves: dict[str, Strategy] = {}
+    weights: dict[str, float] = {}
+    for sleeve_name, sleeve_cfg in comp_spec.sleeves.items():
+        target = sleeve_cfg.target.strip()
+        if target.endswith(".toml") and not Path(target).is_absolute():
+            target = str((base_dir / target).resolve())
+        _, parsed = parse_scenario(target, normalize=normalize)
+        if isinstance(parsed, PortfolioSpec):
+            sleeves[sleeve_name] = Allocation(
+                parsed.weights,
+                rebalance=parsed.rebalance,
+                drift_band=parsed.drift_band,
+                name=sleeve_name,
+            )
+        else:
+            sleeves[sleeve_name] = adapt(parsed, name=sleeve_name)
+        weights[sleeve_name] = sleeve_cfg.weight
+
+    return Composite(
+        sleeves,
+        weights=weights,
+        rebalance=rebalance if rebalance is not None else comp_spec.rebalance,
+        name=label or comp_spec.name,
+        normalize=normalize,
+    )
 
 
 def _parse_inline_spec(

@@ -261,3 +261,37 @@ def test_cli_html_and_plot_behavior(tmp_path: Path) -> None:
     else:
         assert res.returncode == 1
         assert json.loads(res.stderr)["error"]["code"] == "MISSING_OPTIONAL_DEPENDENCY"
+
+
+def test_cli_runs_composite_toml(tmp_path: Path) -> None:
+    _seed_cache(tmp_path)
+    comp_path = tmp_path / "multi.toml"
+    comp_path.write_text(
+        'name = "multi_account"\n'
+        'rebalance = "none"\n\n'
+        "[sleeves.core]\n"
+        "weight = 0.7\n"
+        'target = "VOO:60,VGIT:40"\n\n'
+        "[sleeves.satellite]\n"
+        "weight = 0.3\n"
+        'target = "VOO:100"\n',
+        encoding="utf-8",
+    )
+
+    res = _run_cli(
+        [
+            "run",
+            str(comp_path),
+            "--start",
+            "2020-01-02",
+            "--end",
+            "2023-12-29",
+            "--offline",
+            "--json",
+        ],
+        cache_dir=tmp_path,
+    )
+    assert res.returncode == 0, res.stderr
+    data = json.loads(res.stdout)
+    assert data["name"] == "multi_account"
+    assert data["final_equity"] > 100_000.0

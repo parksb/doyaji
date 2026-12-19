@@ -136,3 +136,39 @@ def test_fx_conversion_and_cpi_real_deflation_exact_math() -> None:
     )
     assert usd_real.real is True
     assert usd_real.summary.twrr == pytest.approx(1.10 / 1.04 - 1.0)
+
+
+def test_composite_combines_independent_and_rebalanced_sleeves() -> None:
+    frame = _synthetic_frame(400)
+    sleeve_a = doyaji.buy_and_hold({"VOO": 1.0}, name="equity")
+    sleeve_b = doyaji.buy_and_hold({"VGIT": 1.0}, name="bond")
+
+    independent = doyaji.Composite(
+        {"equity": sleeve_a, "bond": sleeve_b},
+        weights={"equity": 0.6, "bond": 0.4},
+        rebalance="none",
+        name="multi_account",
+    )
+    res_ind = doyaji.run(independent, prices=frame, initial_capital=10_000.0)
+    res_eq = doyaji.run(doyaji.buy_and_hold({"VOO": 1.0}), prices=frame, initial_capital=6_000.0)
+    res_bd = doyaji.run(doyaji.buy_and_hold({"VGIT": 1.0}), prices=frame, initial_capital=4_000.0)
+
+    assert res_ind.final_equity == pytest.approx(res_eq.final_equity + res_bd.final_equity)
+
+    rebalanced = doyaji.Composite(
+        {
+            "equity": doyaji.buy_and_hold({"VOO": 1.0}),
+            "bond": doyaji.buy_and_hold({"VGIT": 1.0}),
+        },
+        weights={"equity": 0.6, "bond": 0.4},
+        rebalance="quarterly",
+        name="rebal_composite",
+    )
+    res_reb = doyaji.run(
+        rebalanced,
+        prices=frame,
+        initial_capital=10_000.0,
+        contribution=Contribution(amount=500.0, cadence=Cadence.MONTHLY),
+    )
+    assert res_reb.net_contributed > 10_000.0
+    assert res_reb.final_equity > res_reb.net_contributed

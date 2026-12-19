@@ -166,6 +166,23 @@ class Account:
         executed.extend(self._execute_buys(targets, prices, total_equity, on=on))
         return executed
 
+    def scale_all(self, factor: float) -> None:
+        """Proportionally scale cash and all open positions by factor during sleeve rebalance."""
+        if factor < 0:
+            raise DoyajiError("INVALID_SCALE", f"Scale factor must be non-negative (got {factor}).")
+        self._cash *= factor
+        if factor <= _DUST:
+            self._positions.clear()
+            return
+        self._positions = {
+            ticker: Position(
+                ticker=pos.ticker,
+                shares=pos.shares * factor,
+                avg_cost=pos.avg_cost,
+            )
+            for ticker, pos in self._positions.items()
+        }
+
     def equity(self, prices: Mapping[str, float]) -> float:
         """Compute total account equity (cash plus mark-to-market holdings)."""
         holdings = sum(

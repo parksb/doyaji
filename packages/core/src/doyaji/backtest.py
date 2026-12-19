@@ -21,7 +21,7 @@ from doyaji.models import (
     SeriesPoint,
     Trade,
 )
-from doyaji.strategy import Allocation, Strategy, WeightFn, adapt, period_changed
+from doyaji.strategy import Allocation, Composite, Strategy, WeightFn, adapt, period_changed
 
 type ScenarioInput = Strategy | WeightFn | PortfolioSpec
 
@@ -371,33 +371,10 @@ def _simulate(
             f"Need at least 2 trading days to run a backtest (got {n}).",
         )
 
-    account = Account(
-        cfg.initial_capital,
-        fractional=cfg.fractional,
-        fee_bps=cfg.fee_bps,
-        slippage_bps=cfg.slippage_bps,
-    )
-    ctx = _BarContext(frame, account)
-    equity = np.empty(n, dtype=np.float64)
-    prev_date: datetime.date | None = None
-
-    for idx in range(n):
-        ctx.advance(idx)
-        current_date = frame.dates[idx]
-
-        if (
-            cfg.contribution is not None
-            and prev_date is not None
-            and period_changed(prev_date, current_date, cfg.contribution.cadence)
-        ):
-            if cfg.contribution.amount > 0:
-                account.deposit(cfg.contribution.amount, on=current_date)
-            elif cfg.contribution.amount < 0:
-                account.withdraw(min(-cfg.contribution.amount, account.cash), on=current_date)
-
-        cfg.strategy.on_bar(ctx)
-        equity[idx] = account.equity(ctx.prices())
-        prev_date = current_date
+    if isinstance(cfg.strategy, Composite):
+        equity, trades, cashflows = _run_composite_loop(cfg, cfg.strategy, frame)
+    else:
+        equity, trades, cashflows = _run_single_loop(cfg, cfg.strategy, frame)
 
     active_benchmark = benchmark_override or cfg.benchmark
     bench_prices = (
@@ -409,7 +386,7 @@ def _simulate(
     scale = _series_scale(frame, fx_ticker=fx_ticker, cpi_ticker=cpi_ticker)
     scaled_equity = equity * scale
     scaled_initial = cfg.initial_capital * float(scale[0])
-    scaled_cashflows = _scale_cashflows(account.cashflows, frame.dates, scale)
+    scaled_cashflows = _scale_cashflows(cashflows, frame.dates, scale)
     scaled_bench = bench_prices * scale if bench_prices is not None else None
 
     nav = compute_nav(frame.dates, scaled_equity, scaled_cashflows)
@@ -452,8 +429,147 @@ def _simulate(
         summary=summary,
         provenance=provenance,
         series=series,
-        trades=list(account.trades),
+        trades=trades,
     )
+
+
+def _run_single_loop(
+    cfg: _RunConfig,
+    strategy: Strategy,
+    frame: PriceFrame,
+) -> tuple[NDArray[np.float64], list[Trade], tuple[Cashflow, ...]]:
+    n = len(frame)
+    account = Account(
+        cfg.initial_capital,
+        fractional=cfg.fractional,
+        fee_bps=cfg.fee_bps,
+        slippage_bps=cfg.slippage_bps,
+    )
+    ctx = _BarContext(frame, account)
+    equity = np.empty(n, dtype=np.float64)
+    prev_date: datetime.date | None = None
+
+    for idx in range(n):
+        ctx.advance(idx)
+        current_date = frame.dates[idx]
+        _apply_contribution(account, cfg.contribution, prev_date, current_date)
+        strategy.on_bar(ctx)
+        equity[idx] = account.equity(ctx.prices())
+        prev_date = current_date
+
+    return equity, list(account.trades), account.cashflows
+
+
+def _run_composite_loop(
+    cfg: _RunConfig,
+    composite: Composite,
+    frame: PriceFrame,
+) -> tuple[NDArray[np.float64], list[Trade], tuple[Cashflow, ...]]:
+    n = len(frame)
+    sleeve_accounts = {
+        label: Account(
+            cfg.initial_capital * composite.weights[label],
+            fractional=cfg.fractional,
+            fee_bps=cfg.fee_bps,
+            slippage_bps=cfg.slippage_bps,
+        )
+        for label in composite.sleeves
+    }
+    unallocated_cash = cfg.initial_capital * max(0.0, 1.0 - sum(composite.weights.values()))
+    contexts = {label: _BarContext(frame, acc) for label, acc in sleeve_accounts.items()}
+    equity = np.empty(n, dtype=np.float64)
+    cashflows: list[Cashflow] = []
+    prev_date: datetime.date | None = None
+
+    for idx in range(n):
+        current_date = frame.dates[idx]
+        for ctx in contexts.values():
+            ctx.advance(idx)
+
+        if (
+            cfg.contribution is not None
+            and prev_date is not None
+            and period_changed(prev_date, current_date, cfg.contribution.cadence)
+            and cfg.contribution.amount != 0
+        ):
+            _distribute_composite_cashflow(
+                sleeve_accounts,
+                composite.weights,
+                cfg.contribution.amount,
+                on=current_date,
+            )
+            unallocated_cash += cfg.contribution.amount * max(
+                0.0, 1.0 - sum(composite.weights.values())
+            )
+            cashflows.append(Cashflow(date=current_date, amount=cfg.contribution.amount))
+
+        if prev_date is not None and period_changed(prev_date, current_date, composite.rebalance):
+            _rebalance_sleeves(sleeve_accounts, contexts, composite.weights, unallocated_cash)
+
+        total_bar = unallocated_cash
+        for label, strat in composite.sleeves.items():
+            ctx = contexts[label]
+            strat.on_bar(ctx)
+            total_bar += sleeve_accounts[label].equity(ctx.prices())
+
+        equity[idx] = total_bar
+        prev_date = current_date
+
+    all_trades = sorted(
+        (trade for acc in sleeve_accounts.values() for trade in acc.trades),
+        key=lambda t: t.date,
+    )
+    return equity, all_trades, tuple(cashflows)
+
+
+def _apply_contribution(
+    account: Account,
+    contribution: Contribution | None,
+    prev_date: datetime.date | None,
+    current_date: datetime.date,
+) -> None:
+    if contribution is None or prev_date is None:
+        return
+    if not period_changed(prev_date, current_date, contribution.cadence):
+        return
+    if contribution.amount > 0:
+        account.deposit(contribution.amount, on=current_date)
+    elif contribution.amount < 0:
+        account.withdraw(min(-contribution.amount, account.cash), on=current_date)
+
+
+def _distribute_composite_cashflow(
+    sleeve_accounts: Mapping[str, Account],
+    weights: Mapping[str, float],
+    amount: float,
+    *,
+    on: datetime.date,
+) -> None:
+    for label, acc in sleeve_accounts.items():
+        share = amount * weights[label]
+        if share > 0:
+            acc.deposit(share, on=on)
+        elif share < 0:
+            acc.withdraw(min(-share, acc.cash), on=on)
+
+
+def _rebalance_sleeves(
+    sleeve_accounts: Mapping[str, Account],
+    contexts: Mapping[str, _BarContext],
+    weights: Mapping[str, float],
+    unallocated_cash: float,
+) -> None:
+    sleeve_equities = {
+        label: acc.equity(contexts[label].prices()) for label, acc in sleeve_accounts.items()
+    }
+    total = unallocated_cash + sum(sleeve_equities.values())
+    if total <= 0:
+        return
+    for label, acc in sleeve_accounts.items():
+        current_eq = sleeve_equities[label]
+        target_eq = total * weights[label]
+        if current_eq > 0:
+            acc.scale_all(target_eq / current_eq)
 
 
 def _load_scenario_prices(
