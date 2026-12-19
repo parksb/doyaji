@@ -175,6 +175,7 @@ class Result(msgspec.Struct, frozen=True):
     final_equity: float
     net_contributed: float
     summary: Summary
+    real: bool = False
     benchmark: str | None = None
     provenance: dict[str, list[str]] = msgspec.field(default_factory=dict)
     warnings: list[str] = msgspec.field(default_factory=list)
@@ -224,6 +225,7 @@ class Comparison(msgspec.Struct, frozen=True):
     days: int
     currency: str
     results: list[Result]
+    real: bool = False
     benchmark: str | None = None
 
     def compact(self, *, include_series: bool = False, include_trades: bool = False) -> Comparison:

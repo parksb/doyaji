@@ -11,6 +11,7 @@ from doyaji.account import Account
 from doyaji.data import Provider, load
 from doyaji.metrics import compute_drawdown_series, compute_nav, summarize
 from doyaji.models import (
+    Cashflow,
     Comparison,
     Contribution,
     DoyajiError,
@@ -40,10 +41,14 @@ def run(
     contribution: Contribution | None = None,
     benchmark: str | None = None,
     currency: str | None = None,
+    real: bool = False,
+    fx_ticker: str | None = None,
+    cpi_ticker: str = "FRED:CPIAUCSL",
     rolling_years: Sequence[int] = (),
     risk_free_rate: float = 0.0,
     name: str | None = None,
     provider: Provider | None = None,
+    csv_dir: Path | None = None,
     offline: bool = False,
     refresh: bool = False,
     cache_path: Path | None = None,
@@ -65,13 +70,18 @@ def run(
         name=name,
     )
 
+    active_fx = _resolve_fx_ticker(cfg.currency, fx_ticker)
+    active_cpi = cpi_ticker.strip().upper() if real else None
+
     frame = prices or _load_scenario_prices(
         cfg.tickers,
         cfg.benchmark,
         cfg.start,
         cfg.end,
         proxies=cfg.proxies,
+        extra_tickers=_optional_tickers(active_fx, active_cpi),
         provider=provider,
+        csv_dir=csv_dir,
         offline=offline,
         refresh=refresh,
         cache_path=cache_path,
@@ -82,6 +92,8 @@ def run(
         frame,
         rolling_years=rolling_years,
         risk_free_rate=risk_free_rate,
+        fx_ticker=active_fx,
+        cpi_ticker=active_cpi,
     )
 
 
@@ -100,9 +112,13 @@ def compare(
     contribution: Contribution | None = None,
     benchmark: str | None = None,
     currency: str | None = None,
+    real: bool = False,
+    fx_ticker: str | None = None,
+    cpi_ticker: str = "FRED:CPIAUCSL",
     rolling_years: Sequence[int] = (),
     risk_free_rate: float = 0.0,
     provider: Provider | None = None,
+    csv_dir: Path | None = None,
     offline: bool = False,
     refresh: bool = False,
     cache_path: Path | None = None,
@@ -136,6 +152,9 @@ def compare(
     resolved_start = start or min(c.start for c in configs)
     resolved_end = end or max(c.end for c in configs)
     resolved_benchmark = benchmark or next((c.benchmark for c in configs if c.benchmark), None)
+    resolved_currency = configs[0].currency
+    active_fx = _resolve_fx_ticker(resolved_currency, fx_ticker)
+    active_cpi = cpi_ticker.strip().upper() if real else None
 
     frame = prices or _load_scenario_prices(
         all_tickers,
@@ -143,7 +162,9 @@ def compare(
         resolved_start,
         resolved_end,
         proxies=all_proxies,
+        extra_tickers=_optional_tickers(active_fx, active_cpi),
         provider=provider,
+        csv_dir=csv_dir,
         offline=offline,
         refresh=refresh,
         cache_path=cache_path,
@@ -156,6 +177,8 @@ def compare(
             rolling_years=rolling_years,
             risk_free_rate=risk_free_rate,
             benchmark_override=resolved_benchmark,
+            fx_ticker=active_fx,
+            cpi_ticker=active_cpi,
         )
         for cfg in configs
     ]
@@ -164,7 +187,8 @@ def compare(
         start=frame.dates[0],
         end=frame.dates[-1],
         days=(frame.dates[-1] - frame.dates[0]).days,
-        currency=configs[0].currency,
+        currency=resolved_currency,
+        real=real,
         benchmark=resolved_benchmark,
         results=results,
     )
@@ -337,6 +361,8 @@ def _simulate(
     rolling_years: Sequence[int],
     risk_free_rate: float,
     benchmark_override: str | None = None,
+    fx_ticker: str | None = None,
+    cpi_ticker: str | None = None,
 ) -> Result:
     n = len(frame)
     if n < 2:
@@ -375,20 +401,26 @@ def _simulate(
 
     active_benchmark = benchmark_override or cfg.benchmark
     bench_prices = (
-        frame.series(active_benchmark)
+        frame.series(active_benchmark).copy()
         if active_benchmark and active_benchmark in frame.tickers
         else None
     )
 
-    nav = compute_nav(frame.dates, equity, account.cashflows)
+    scale = _series_scale(frame, fx_ticker=fx_ticker, cpi_ticker=cpi_ticker)
+    scaled_equity = equity * scale
+    scaled_initial = cfg.initial_capital * float(scale[0])
+    scaled_cashflows = _scale_cashflows(account.cashflows, frame.dates, scale)
+    scaled_bench = bench_prices * scale if bench_prices is not None else None
+
+    nav = compute_nav(frame.dates, scaled_equity, scaled_cashflows)
     drawdowns = compute_drawdown_series(nav)
     summary = summarize(
         frame.dates,
-        equity,
-        cfg.initial_capital,
-        account.cashflows,
+        scaled_equity,
+        scaled_initial,
+        scaled_cashflows,
         nav=nav,
-        benchmark_prices=bench_prices,
+        benchmark_prices=scaled_bench,
         risk_free_rate=risk_free_rate,
         rolling_years=rolling_years,
     )
@@ -396,14 +428,14 @@ def _simulate(
     series = [
         SeriesPoint(
             date=frame.dates[i],
-            equity=float(equity[i]),
+            equity=float(scaled_equity[i]),
             nav=float(nav[i]),
             drawdown=float(drawdowns[i]),
         )
         for i in range(n)
     ]
 
-    net_contributed = cfg.initial_capital + sum(cf.amount for cf in account.cashflows)
+    net_contributed = scaled_initial + sum(cf.amount for cf in scaled_cashflows)
     provenance = {k: list(v) for k, v in frame.provenance.items()}
 
     return Result(
@@ -412,8 +444,9 @@ def _simulate(
         end=frame.dates[-1],
         days=(frame.dates[-1] - frame.dates[0]).days,
         currency=cfg.currency,
-        initial_capital=cfg.initial_capital,
-        final_equity=float(equity[-1]),
+        real=cpi_ticker is not None,
+        initial_capital=scaled_initial,
+        final_equity=float(scaled_equity[-1]),
         net_contributed=float(net_contributed),
         benchmark=active_benchmark,
         summary=summary,
@@ -430,12 +463,14 @@ def _load_scenario_prices(
     end: datetime.date,
     *,
     proxies: Mapping[str, Sequence[str]] | None,
+    extra_tickers: Sequence[str],
     provider: Provider | None,
+    csv_dir: Path | None,
     offline: bool,
     refresh: bool,
     cache_path: Path | None,
 ) -> PriceFrame:
-    needed = list(tickers)
+    needed = [*tickers, *extra_tickers]
     if benchmark:
         needed.append(benchmark)
     return load(
@@ -444,9 +479,51 @@ def _load_scenario_prices(
         end,
         proxies=proxies,
         provider=provider,
+        csv_dir=csv_dir,
         offline=offline,
         refresh=refresh,
         cache_path=cache_path,
+    )
+
+
+def _resolve_fx_ticker(currency: str, fx_ticker: str | None) -> str | None:
+    if fx_ticker:
+        return fx_ticker.strip().upper()
+    code = currency.strip().upper()
+    return None if code == "USD" else f"{code}=X"
+
+
+def _optional_tickers(*values: str | None) -> tuple[str, ...]:
+    return tuple(v for v in values if v)
+
+
+def _series_scale(
+    frame: PriceFrame,
+    *,
+    fx_ticker: str | None,
+    cpi_ticker: str | None,
+) -> NDArray[np.float64]:
+    scale = np.ones(len(frame), dtype=np.float64)
+    if fx_ticker and fx_ticker in frame.tickers:
+        scale = scale * frame.series(fx_ticker)
+    if cpi_ticker and cpi_ticker in frame.tickers:
+        cpi = frame.series(cpi_ticker)
+        scale = scale / (cpi / cpi[0])
+    return scale
+
+
+def _scale_cashflows(
+    cashflows: Sequence[Cashflow],
+    dates: Sequence[datetime.date],
+    scale: NDArray[np.float64],
+) -> tuple[Cashflow, ...]:
+    if not cashflows:
+        return ()
+    idx_by_date = {d: i for i, d in enumerate(dates)}
+    return tuple(
+        Cashflow(date=cf.date, amount=cf.amount * float(scale[idx_by_date[cf.date]]))
+        for cf in cashflows
+        if cf.date in idx_by_date
     )
 
 

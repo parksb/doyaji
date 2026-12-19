@@ -99,3 +99,40 @@ def test_halloween_example_runs_headlessly() -> None:
 
     assert len(result.trades) >= 4
     assert result.final_equity > 90_000.0
+
+
+def test_fx_conversion_and_cpi_real_deflation_exact_math() -> None:
+    dates = (date(2024, 1, 1), date(2024, 12, 31))
+    prices = np.array(
+        [
+            [100.0, 1300.0, 300.0],
+            [110.0, 1430.0, 312.0],
+        ],
+        dtype=np.float64,
+    )
+    frame = PriceFrame(
+        dates=dates,
+        tickers=("VOO", "KRW=X", "FRED:CPIAUCSL"),
+        prices=prices,
+    )
+
+    krw_nominal = doyaji.run(
+        doyaji.buy_and_hold({"VOO": 1.0}),
+        prices=frame,
+        initial_capital=100.0,
+        currency="KRW",
+    )
+    assert krw_nominal.currency == "KRW"
+    assert krw_nominal.initial_capital == pytest.approx(130_000.0)
+    assert krw_nominal.final_equity == pytest.approx(157_300.0)
+    assert krw_nominal.summary.twrr == pytest.approx(0.21)
+
+    usd_real = doyaji.run(
+        doyaji.buy_and_hold({"VOO": 1.0}),
+        prices=frame,
+        initial_capital=100.0,
+        currency="USD",
+        real=True,
+    )
+    assert usd_real.real is True
+    assert usd_real.summary.twrr == pytest.approx(1.10 / 1.04 - 1.0)

@@ -46,6 +46,7 @@ def emit_result(
             end=result.end,
             days=result.days,
             currency=result.currency,
+            real=result.real,
             benchmark=result.benchmark,
             results=[result],
         ),
@@ -148,10 +149,8 @@ def _summary_row(res: Result, *, has_benchmark: bool) -> tuple[str, ...]:
 
 
 def _render_rich_comparison(comparison: Comparison) -> None:
-    title = (
-        f"Backtest ({comparison.start} .. {comparison.end}, "
-        f"{comparison.days}d, {comparison.currency})"
-    )
+    unit = f"{comparison.currency} real" if comparison.real else comparison.currency
+    title = f"Backtest ({comparison.start} .. {comparison.end}, {comparison.days}d, {unit})"
     has_bench = any(r.summary.beta is not None for r in comparison.results)
     headers = _summary_headers(has_bench)
     rows = [_summary_row(r, has_benchmark=has_bench) for r in comparison.results]
@@ -162,10 +161,8 @@ def _render_rich_comparison(comparison: Comparison) -> None:
 
 
 def _render_plain_comparison(comparison: Comparison) -> None:
-    title = (
-        f"Backtest ({comparison.start} .. {comparison.end}, "
-        f"{comparison.days}d, {comparison.currency})"
-    )
+    unit = f"{comparison.currency} real" if comparison.real else comparison.currency
+    title = f"Backtest ({comparison.start} .. {comparison.end}, {comparison.days}d, {unit})"
     has_bench = any(r.summary.beta is not None for r in comparison.results)
     headers = _summary_headers(has_bench)
     rows = [_summary_row(r, has_benchmark=has_bench) for r in comparison.results]

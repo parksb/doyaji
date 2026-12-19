@@ -1,6 +1,16 @@
 from doyaji.account import Account
 from doyaji.backtest import compare, run
-from doyaji.data import CacheEntry, Provider, cache_status, clear_cache, default_cache_path, load
+from doyaji.data import (
+    CacheEntry,
+    CsvProvider,
+    FdrProvider,
+    FredProvider,
+    Provider,
+    cache_status,
+    clear_cache,
+    default_cache_path,
+    load,
+)
 from doyaji.metrics import summarize
 from doyaji.models import (
     Cadence,
@@ -33,8 +43,11 @@ __all__ = [
     "Comparison",
     "Context",
     "Contribution",
+    "CsvProvider",
     "DoyajiError",
     "Drawdown",
+    "FdrProvider",
+    "FredProvider",
     "PortfolioSpec",
     "Position",
     "PriceFrame",

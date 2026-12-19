@@ -172,3 +172,28 @@ def test_proxy_rejects_self_reference(tmp_path: Path) -> None:
             cache_path=tmp_path / "prices.db",
         )
     assert exc_info.value.code == "INVALID_PROXY"
+
+
+def test_csv_provider_loads_fred_and_standard_csv_files(tmp_path: Path) -> None:
+    csv_dir = tmp_path / "csvs"
+    csv_dir.mkdir()
+    (csv_dir / "VOO.csv").write_text(
+        "Date,Close,Adj Close\n2024-01-02,100,101\n2024-01-03,102,105\n",
+        encoding="utf-8",
+    )
+    (csv_dir / "FRED_CPIAUCSL.csv").write_text(
+        "observation_date,CPIAUCSL\n2024-01-01,300.0\n2024-01-02,.\n2024-01-03,306.0\n",
+        encoding="utf-8",
+    )
+
+    frame = load(
+        ["VOO", "FRED:CPIAUCSL"],
+        date(2024, 1, 1),
+        date(2024, 1, 5),
+        csv_dir=csv_dir,
+        cache_path=tmp_path / "prices.db",
+    )
+
+    assert frame.dates == (date(2024, 1, 2), date(2024, 1, 3))
+    assert frame.series("VOO").tolist() == [101.0, 105.0]
+    assert frame.series("FRED:CPIAUCSL").tolist() == [300.0, 306.0]
