@@ -17,7 +17,7 @@ uv run doyaji run "VOO:60,VGIT:40" --start 2015-01-01 --benchmark SPY --rolling 
 uv run doyaji compare \
   "a=VOO:60,VGIT:40" \
   "b=VOO:70,VGIT:30" \
-  ./portfolios/all_weather.toml \
+  ./examples/all_weather.toml \
   ./examples/halloween.py:Halloween \
   --start 2018-07-01 --benchmark SPY --rolling 3,5 --json
 
@@ -25,7 +25,7 @@ uv run doyaji compare \
 uv run doyaji sweep VOO,VGIT --step 10 --start 2015-01-01 --sort sharpe --top 5 --json
 
 # Validate config or inspect JSON schemas without downloading data
-uv run doyaji run ./portfolios/all_weather.toml --dry-run --json
+uv run doyaji run ./examples/all_weather.toml --dry-run --json
 uv run doyaji schema portfolio
 uv run doyaji schema result
 

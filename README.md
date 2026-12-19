@@ -16,13 +16,13 @@ uv run doyaji run "VOO:60,VGIT:40" --start 2015-01-01 --benchmark SPY --rolling 
 # Compare mixed strategies (inline, TOML, Python file) in one call
 uv run doyaji compare \
   "60_40=VOO:60,VGIT:40" \
-  portfolios/all_weather.toml \
+  examples/all_weather.toml \
   examples/halloween.py:Halloween \
   --start 2018-07-01 --benchmark SPY --json
 
 # Long-horizon backtest with proxy stitching, KRW conversion, CPI deflation, and HTML report
 uv sync --all-packages --extra charts
-uv run doyaji run portfolios/all_weather.toml --currency KRW --real --rolling 3,5 --plot --html report.html
+uv run doyaji run examples/all_weather.toml --currency KRW --real --rolling 3,5 --plot --html report.html
 
 # Sweep weight grid and rank top portfolios in one call
 uv run doyaji sweep VOO,VGIT --step 10 --start 2015-01-01 --benchmark SPY --sort sharpe --top 5

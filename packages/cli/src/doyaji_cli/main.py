@@ -62,7 +62,7 @@ app = cyclopts.App(
         "Examples:\n"
         '  doyaji run "VOO:60,VGIT:40" --start 2015-01-01 --benchmark SPY\n'
         '  doyaji compare "a=VOO:60,VGIT:40" "b=VOO:80,VGIT:20" --rolling 3,5 --json\n'
-        "  doyaji run portfolios/all_weather.toml --offline --json"
+        "  doyaji run examples/all_weather.toml --offline --json"
     ),
 )
 
