@@ -1,11 +1,26 @@
-[project]
-name = "doyaji"
-version = "0.1.0"
-description = "Doyaji the capitalist pig"
-readme = "README.md"
-requires-python = ">=3.13"
-dependencies = [
-    "black>=24.10.0",
-    "matplotlib>=3.10.0",
-    "yfinance>=0.2.52",
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.11.0",
+    "ty>=0.0.1a1",
 ]
+
+[tool.pytest.ini_options]
+addopts = "--import-mode=importlib"
+testpaths = [
+    "packages/core/tests",
+    "packages/cli/tests",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ty.environment]
+python-version = "3.13"

@@ -1,0 +1,29 @@
+[project]
+name = "doyaji-cli"
+version = "0.2.0"
+description = "Fast, agent-friendly CLI for doyaji backtesting"
+requires-python = ">=3.13"
+dependencies = [
+    "cyclopts>=3.12.0",
+    "doyaji-core",
+    "rich>=14.0.0",
+]
+
+[project.optional-dependencies]
+charts = [
+    "plotly>=6.0.0",
+    "plotext>=5.3.2",
+]
+
+[project.scripts]
+doyaji = "doyaji_cli.main:main"
+
+[tool.uv.sources]
+doyaji-core = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.7.0,<1.0.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "doyaji_cli"

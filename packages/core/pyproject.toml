@@ -1,0 +1,26 @@
+[project]
+name = "doyaji-core"
+version = "0.2.0"
+description = "Headless multi-asset portfolio and strategy backtesting engine"
+requires-python = ">=3.13"
+dependencies = [
+    "msgspec[toml]>=0.19.0",
+    "numpy>=2.2.0",
+    "pyxirr>=0.10.5",
+    "yfinance>=0.2.55",
+]
+
+[project.optional-dependencies]
+krx = [
+    "finance-datareader>=0.9.96",
+]
+pandas = [
+    "pandas>=2.2.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.7.0,<1.0.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "doyaji"
