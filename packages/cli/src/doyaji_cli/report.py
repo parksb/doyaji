@@ -54,7 +54,7 @@ _TRADE_STYLES = {
 _REPORT_CSS = """
 *{box-sizing:border-box;}
 body{font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
-  max-width:1240px;margin:24px auto;padding:0 24px 48px;color:#111827;background:#fff;
+  max-width:1320px;margin:24px auto;padding:0 24px 48px;color:#111827;background:#fff;
   -webkit-font-smoothing:antialiased;}
 header.top{padding-bottom:14px;border-bottom:1px solid #e5e7eb;margin-bottom:22px;}
 .title-row{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:10px;}
@@ -63,7 +63,8 @@ p.meta{color:#6b7280;margin:4px 0 0;font-size:.86rem;}
 .badges{display:flex;flex-wrap:wrap;gap:14px;margin-top:10px;font-size:.82rem;color:#374151;}
 .badge{display:inline-flex;align-items:center;gap:6px;font-weight:600;}
 .swatch{display:inline-block;width:9px;height:9px;border-radius:50%;flex:none;}
-.layout-split{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:28px;align-items:start;}
+.layout-split{display:grid;grid-template-columns:minmax(0,1fr) var(--side-w,360px);
+  gap:24px;align-items:start;}
 .main-col{min-width:0;display:flex;flex-direction:column;gap:18px;}
 .side-col{min-width:0;display:flex;flex-direction:column;gap:20px;}
 .chart-card{border:1px solid #edf0f4;border-radius:8px;padding:10px 10px 6px;background:#fff;}
@@ -131,7 +132,7 @@ def _build_html_document(
     provenance_html = _format_provenance_html(comparison)
     badges_html = _format_strategy_badges(comparison, colors)
 
-    if len(comparison.results) <= 3:
+    if len(comparison.results) <= 4:
         body_html = _build_split_body(comparison, colors, charts_html)
     else:
         body_html = _build_wide_body(comparison, colors, charts_html)
@@ -164,14 +165,16 @@ def _build_split_body(
 ) -> str:
     sidebar_sections = [
         _build_sidebar_metrics_table(comparison, colors),
-        _build_eoy_table(comparison, colors),
         _build_rolling_table(comparison),
-        _build_top_drawdowns_table(comparison),
         _build_weights_block(comparison, colors),
+        _build_top_drawdowns_table(comparison),
+        _build_eoy_table(comparison, colors),
     ]
     sidebar_html = "".join(section for section in sidebar_sections if section)
+    count = len(comparison.results)
+    side_width = 450 if count == 4 else (420 if count == 3 else 395)
     return (
-        '<div class="layout-split">'
+        f'<div class="layout-split" style="--side-w:{side_width}px">'
         f'<div class="main-col">{charts_html}</div>'
         f'<aside class="side-col">{sidebar_html}</aside>'
         "</div>"
@@ -330,6 +333,7 @@ def _build_returns_chart_html(
                 y=[(p.nav / 1000.0 - 1.0) * 100.0 for p in res.series],
                 mode="lines",
                 name=res.name,
+                showlegend=False,
                 line={"color": color, "width": 1.8},
                 hovertemplate="%{y:+.2f}%<extra>" + html.escape(res.name) + "</extra>",
             )
@@ -393,6 +397,7 @@ def _build_vol_matched_chart_html(
                 y=ys,
                 mode="lines",
                 name=res.name,
+                showlegend=False,
                 line={"color": color, "width": 1.8},
                 hovertemplate="%{y:+.2f}%<extra>" + html.escape(res.name) + "</extra>",
             )
@@ -534,6 +539,7 @@ def _build_risk_return_chart_html(
                 y=[s.cagr * 100.0],
                 mode="markers+text",
                 name=res.name,
+                showlegend=False,
                 text=[res.name],
                 textposition="top center",
                 textfont={"size": 10.5, "color": "#1f2937"},
@@ -681,6 +687,7 @@ def _build_drawdown_chart_html(
                 fillcolor=_hex_to_rgba(color, 0.14),
                 line={"color": color, "width": 1.4},
                 name=res.name,
+                showlegend=False,
                 hovertemplate="%{y:.2f}%<extra>" + html.escape(res.name) + "</extra>",
             )
         )
@@ -742,6 +749,7 @@ def _build_yearly_chart_html(
                 x=years,
                 y=[res.summary.yearly.get(y, 0.0) * 100.0 for y in years],
                 name=res.name,
+                showlegend=False,
                 marker={"color": color},
                 hovertemplate="%{y:+.2f}%<extra>" + html.escape(res.name) + "</extra>",
             )
@@ -809,6 +817,7 @@ def _build_rolling_cagr_chart_html(
                 y=ys,
                 mode="lines",
                 name=res.name,
+                showlegend=False,
                 line={"color": color, "width": 1.7},
                 hovertemplate="%{y:+.2f}%<extra>" + html.escape(res.name) + "</extra>",
             )
@@ -902,6 +911,7 @@ def _build_monthly_dist_chart_html(
             go.Histogram(
                 x=vals,
                 name=res.name,
+                showlegend=False,
                 nbinsx=24,
                 opacity=0.65 if len(comparison.results) > 1 else 0.85,
                 marker={"color": color, "line": {"color": "#ffffff", "width": 0.6}},
@@ -1371,7 +1381,7 @@ def _build_rolling_table(comparison: Comparison) -> str:
         return ""
     return _html_table(
         "Rolling Window Risk",
-        ("Strategy", "Window", "N", "Min", "P10", "Median", "Loss%"),
+        ("Strategy", "Win", "N", "Min", "P10", "Med", "Loss%"),
         rows,
     )
 
@@ -1421,7 +1431,7 @@ def _base_layout(title: str, *, height: int, bottom: int = 38) -> dict[str, Any]
             "size": 11,
             "color": "#4b5563",
         },
-        "margin": {"l": 52, "r": 16, "t": 44, "b": bottom},
+        "margin": {"l": 52, "r": 16, "t": 36, "b": bottom},
         "legend": {
             "orientation": "h",
             "yanchor": "bottom",

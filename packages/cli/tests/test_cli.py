@@ -431,7 +431,7 @@ def test_cli_html_report_uses_consistent_colors_sidebar_and_trade_markers(tmp_pa
     )
     assert res_split.returncode == 0, res_split.stderr
     split_html = split_report.read_text(encoding="utf-8")
-    assert '<div class="layout-split">' in split_html
+    assert '<div class="layout-split"' in split_html
     assert "Key Performance Metrics" in split_html
     assert "EOY Returns" in split_html
     assert "Cumulative Returns (%)" in split_html
@@ -452,6 +452,7 @@ def test_cli_html_report_uses_consistent_colors_sidebar_and_trade_markers(tmp_pa
             "b=VOO:80,VGIT:20",
             "c=VOO:60,VGIT:40",
             "d=VOO:40,VGIT:60",
+            "e=VOO:20,VGIT:80",
             "--start",
             "2020-01-02",
             "--end",
@@ -465,5 +466,5 @@ def test_cli_html_report_uses_consistent_colors_sidebar_and_trade_markers(tmp_pa
     assert res_wide.returncode == 0, res_wide.stderr
     wide_html = wide_report.read_text(encoding="utf-8")
     assert "Performance Summary" in wide_html
-    assert '<div class="layout-split">' not in wide_html
+    assert '<div class="layout-split"' not in wide_html
     assert "Trades: On" in wide_html
