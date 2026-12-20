@@ -268,11 +268,13 @@ def test_cli_html_and_plot_behavior(tmp_path: Path) -> None:
         assert "VOO" in json_doc["correlations"]
         for expected in (
             "Doyaji Backtest Tear-Sheet",
-            "Risk, Tail &amp; Benchmark Metrics",
-            "Strategy Configuration &amp; Execution",
+            "Key Performance Metrics",
+            "EOY Returns",
+            "Strategy Configuration",
             "Rolling Window Risk",
             "Monthly Returns",
-            "Asset Correlations",
+            "Asset Daily Return Correlation Matrix",
+            "Trades: On",
             "Log",
         ):
             assert expected in html_doc
@@ -403,3 +405,65 @@ def test_cli_runs_all_repository_examples_offline(tmp_path: Path) -> None:
         payload = json.loads(res.stdout)
         assert payload["final_equity"] > 0.0, target
         assert payload["execution"]["trade_count"] > 0, target
+
+
+def test_cli_html_report_uses_consistent_colors_sidebar_and_trade_markers(tmp_path: Path) -> None:
+    _seed_cache(tmp_path)
+    split_report = tmp_path / "split.html"
+    wide_report = tmp_path / "wide.html"
+
+    res_split = _run_cli(
+        [
+            "compare",
+            "bal=VOO:60,VGIT:40",
+            "spy=SPY:100",
+            "--start",
+            "2020-01-02",
+            "--end",
+            "2023-12-29",
+            "--benchmark",
+            "SPY",
+            "--offline",
+            "--html",
+            str(split_report),
+        ],
+        cache_dir=tmp_path,
+    )
+    assert res_split.returncode == 0, res_split.stderr
+    split_html = split_report.read_text(encoding="utf-8")
+    assert '<div class="layout-split">' in split_html
+    assert "Key Performance Metrics" in split_html
+    assert "EOY Returns" in split_html
+    assert "Cumulative Returns (%)" in split_html
+    assert "Cumulative Returns (Volatility Matched)" in split_html
+    assert "Rolling 3-Year CAGR (%)" in split_html
+    assert "Upside Capture" in split_html
+    assert "Downside Capture" in split_html
+    assert "Risk vs. Return (Volatility vs. CAGR)" in split_html
+    assert "Trades: On" in split_html
+    assert "#2b6cb0" in split_html
+    assert "#e0a100" in split_html
+    assert "triangle-up" in split_html
+
+    res_wide = _run_cli(
+        [
+            "compare",
+            "a=VOO:100",
+            "b=VOO:80,VGIT:20",
+            "c=VOO:60,VGIT:40",
+            "d=VOO:40,VGIT:60",
+            "--start",
+            "2020-01-02",
+            "--end",
+            "2023-12-29",
+            "--offline",
+            "--html",
+            str(wide_report),
+        ],
+        cache_dir=tmp_path,
+    )
+    assert res_wide.returncode == 0, res_wide.stderr
+    wide_html = wide_report.read_text(encoding="utf-8")
+    assert "Performance Summary" in wide_html
+    assert '<div class="layout-split">' not in wide_html
+    assert "Trades: On" in wide_html
