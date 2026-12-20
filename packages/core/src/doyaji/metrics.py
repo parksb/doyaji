@@ -80,6 +80,7 @@ def summarize(
     benchmark_prices: NDArray[np.float64] | None = None,
     risk_free_rate: float = 0.0,
     rolling_years: Sequence[int] = (),
+    time_in_market: float | None = None,
 ) -> Summary:
     """Compute full return, risk, drawdown, tail, monthly, benchmark, and rolling metrics."""
     active_nav = compute_nav(dates, equity, cashflows) if nav is None else nav
@@ -91,8 +92,10 @@ def summarize(
     xirr = _compute_xirr(dates[0], dates[-1], initial_capital, float(equity[-1]), cashflows)
     dietz = _modified_dietz(dates[0], dates[-1], initial_capital, float(equity[-1]), cashflows)
 
-    top_dds = _top_drawdowns(dates, active_nav, limit=5)
+    episodes = _drawdown_episodes(dates, active_nav)
+    top_dds = sorted(episodes, key=lambda d: d.depth)[:5]
     mdd = top_dds[0] if top_dds else Drawdown(depth=0.0, peak=dates[0], trough=dates[0])
+    avg_dd, avg_dd_days, longest_dd_days = _drawdown_stats(episodes, dates[-1])
 
     daily_returns = _daily_returns(active_nav)
     volatility = _annualized_volatility(daily_returns)
@@ -100,6 +103,8 @@ def summarize(
     sortino = _sortino_ratio(daily_returns, risk_free_rate)
     calmar = (cagr / abs(mdd.depth)) if mdd.depth < 0 else None
     var_95, cvar_95 = _tail_risk(daily_returns)
+    profit_factor, payoff_ratio = _gain_loss_ratios(daily_returns)
+    skew, kurtosis = _return_moments(daily_returns)
 
     beta, correlation, alpha, tracking_error, info_ratio = _benchmark_stats(
         daily_returns,
@@ -108,12 +113,21 @@ def summarize(
     )
     yearly = _yearly_twrr(dates, active_nav)
     monthly = _monthly_twrr(dates, active_nav)
+    upside_capture, downside_capture = _capture_ratios(dates, monthly, benchmark_prices)
     rolling = _rolling_stats(dates, active_nav, rolling_years)
 
     month_vals = list(monthly.values())
     year_vals = list(yearly.values())
+    active_days = daily_returns[daily_returns != 0.0]
+    daily_win_rate = float(np.mean(active_days > 0.0)) if len(active_days) > 0 else 0.0
     monthly_win_rate = (
         sum(1 for v in month_vals if v > 0.0) / len(month_vals) if month_vals else 0.0
+    )
+    yearly_win_rate = sum(1 for v in year_vals if v > 0.0) / len(year_vals) if year_vals else 0.0
+    exposure = (
+        float(time_in_market)
+        if time_in_market is not None
+        else (float(np.mean(daily_returns != 0.0)) if len(daily_returns) > 0 else 0.0)
     )
 
     return Summary(
@@ -129,16 +143,30 @@ def summarize(
         calmar=calmar,
         var_95=var_95,
         cvar_95=cvar_95,
+        time_in_market=exposure,
+        daily_win_rate=daily_win_rate,
         monthly_win_rate=monthly_win_rate,
+        yearly_win_rate=yearly_win_rate,
+        best_day=float(np.max(daily_returns)) if len(daily_returns) > 0 else None,
+        worst_day=float(np.min(daily_returns)) if len(daily_returns) > 0 else None,
         best_month=max(month_vals) if month_vals else None,
         worst_month=min(month_vals) if month_vals else None,
         best_year=max(year_vals) if year_vals else None,
         worst_year=min(year_vals) if year_vals else None,
+        avg_drawdown=avg_dd,
+        avg_drawdown_days=avg_dd_days,
+        longest_drawdown_days=longest_dd_days,
+        profit_factor=profit_factor,
+        payoff_ratio=payoff_ratio,
+        skew=skew,
+        kurtosis=kurtosis,
         beta=beta,
         correlation=correlation,
         alpha=alpha,
         tracking_error=tracking_error,
         information_ratio=info_ratio,
+        upside_capture=upside_capture,
+        downside_capture=downside_capture,
         top_drawdowns=top_dds,
         yearly=yearly,
         monthly=monthly,
@@ -219,11 +247,9 @@ def _modified_dietz(
     return float(profit / avg_capital)
 
 
-def _top_drawdowns(
+def _drawdown_episodes(
     dates: Sequence[datetime.date],
     nav: NDArray[np.float64],
-    *,
-    limit: int = 5,
 ) -> list[Drawdown]:
     n = len(nav)
     if n == 0:
@@ -250,8 +276,23 @@ def _top_drawdowns(
     if in_drawdown and nav[trough_idx] < nav[peak_idx]:
         episodes.append(_build_drawdown(dates, nav, peak_idx, trough_idx, recovery_idx=None))
 
-    episodes.sort(key=lambda d: d.depth)
-    return episodes[:limit]
+    return episodes
+
+
+def _drawdown_stats(
+    episodes: Sequence[Drawdown],
+    end_date: datetime.date,
+) -> tuple[float, float, int]:
+    if not episodes:
+        return 0.0, 0.0, 0
+
+    durations = [
+        ep.recovery_days if ep.recovery_days is not None else max(0, (end_date - ep.peak).days)
+        for ep in episodes
+    ]
+    avg_depth = sum(ep.depth for ep in episodes) / len(episodes)
+    avg_days = sum(durations) / len(durations)
+    return float(avg_depth), float(avg_days), int(max(durations))
 
 
 def _build_drawdown(
@@ -319,6 +360,37 @@ def _tail_risk(returns: NDArray[np.float64]) -> tuple[float, float]:
     return var_95, cvar_95
 
 
+def _gain_loss_ratios(returns: NDArray[np.float64]) -> tuple[float | None, float | None]:
+    gains = returns[returns > 0.0]
+    losses = returns[returns < 0.0]
+    if len(gains) == 0 or len(losses) == 0:
+        return None, None
+    loss_sum = abs(float(np.sum(losses)))
+    loss_mean = abs(float(np.mean(losses)))
+    profit_factor = float(np.sum(gains)) / loss_sum if loss_sum > 0 else None
+    payoff_ratio = float(np.mean(gains)) / loss_mean if loss_mean > 0 else None
+    return profit_factor, payoff_ratio
+
+
+def _return_moments(returns: NDArray[np.float64]) -> tuple[float | None, float | None]:
+    n = len(returns)
+    if n < 3:
+        return None, None
+    std = float(np.std(returns, ddof=1))
+    if std <= 0.0:
+        return None, None
+    z = (returns - float(np.mean(returns))) / std
+    skew = float((n / ((n - 1) * (n - 2))) * float(np.sum(z**3)))
+    if n < 4:
+        return skew, None
+    m4 = float(np.sum(z**4))
+    kurt = float(
+        (n * (n + 1) / ((n - 1) * (n - 2) * (n - 3))) * m4
+        - 3.0 * ((n - 1) ** 2) / ((n - 2) * (n - 3))
+    )
+    return skew, kurt
+
+
 def _benchmark_stats(
     portfolio_returns: NDArray[np.float64],
     benchmark_prices: NDArray[np.float64] | None,
@@ -351,6 +423,43 @@ def _benchmark_stats(
     info_ratio = float((ann_port - ann_bench) / te) if te > 0 else None
 
     return float(beta), float(corr), float(alpha), float(te), info_ratio
+
+
+def _capture_ratios(
+    dates: Sequence[datetime.date],
+    portfolio_monthly: dict[str, float],
+    benchmark_prices: NDArray[np.float64] | None,
+) -> tuple[float | None, float | None]:
+    if benchmark_prices is None or len(benchmark_prices) != len(dates) or len(dates) < 2:
+        return None, None
+
+    bench_monthly = _monthly_twrr(dates, benchmark_prices)
+    shared = sorted(set(portfolio_monthly) & set(bench_monthly))
+    if not shared:
+        return None, None
+
+    up_pairs = [(portfolio_monthly[m], bench_monthly[m]) for m in shared if bench_monthly[m] > 0.0]
+    down_pairs = [
+        (portfolio_monthly[m], bench_monthly[m]) for m in shared if bench_monthly[m] < 0.0
+    ]
+    return _geometric_capture(up_pairs), _geometric_capture(down_pairs)
+
+
+def _geometric_capture(pairs: Sequence[tuple[float, float]]) -> float | None:
+    if not pairs:
+        return None
+    port_growth = 1.0
+    bench_growth = 1.0
+    for p_ret, b_ret in pairs:
+        port_growth *= max(1e-9, 1.0 + p_ret)
+        bench_growth *= max(1e-9, 1.0 + b_ret)
+
+    exp = 12.0 / len(pairs)
+    port_ann = port_growth**exp - 1.0
+    bench_ann = bench_growth**exp - 1.0
+    if abs(bench_ann) < 1e-12:
+        return None
+    return float(port_ann / bench_ann)
 
 
 def _yearly_twrr(

@@ -166,16 +166,30 @@ class Summary(msgspec.Struct, frozen=True):
     calmar: float | None = None
     var_95: float = 0.0
     cvar_95: float = 0.0
+    time_in_market: float = 1.0
+    daily_win_rate: float = 0.0
     monthly_win_rate: float = 0.0
+    yearly_win_rate: float = 0.0
+    best_day: float | None = None
+    worst_day: float | None = None
     best_month: float | None = None
     worst_month: float | None = None
     best_year: float | None = None
     worst_year: float | None = None
+    avg_drawdown: float = 0.0
+    avg_drawdown_days: float = 0.0
+    longest_drawdown_days: int = 0
+    profit_factor: float | None = None
+    payoff_ratio: float | None = None
+    skew: float | None = None
+    kurtosis: float | None = None
     beta: float | None = None
     correlation: float | None = None
     alpha: float | None = None
     tracking_error: float | None = None
     information_ratio: float | None = None
+    upside_capture: float | None = None
+    downside_capture: float | None = None
     top_drawdowns: list[Drawdown] = msgspec.field(default_factory=list)
     yearly: dict[str, float] = msgspec.field(default_factory=dict)
     monthly: dict[str, float] = msgspec.field(default_factory=dict)

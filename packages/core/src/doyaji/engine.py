@@ -60,9 +60,9 @@ def simulate(
         )
 
     if isinstance(cfg.strategy, Composite):
-        equity, trades, cashflows = _run_composite_loop(cfg, cfg.strategy, frame)
+        equity, trades, cashflows, time_in_market = _run_composite_loop(cfg, cfg.strategy, frame)
     else:
-        equity, trades, cashflows = _run_single_loop(cfg, cfg.strategy, frame)
+        equity, trades, cashflows, time_in_market = _run_single_loop(cfg, cfg.strategy, frame)
 
     active_benchmark = benchmark_override or cfg.benchmark
     bench_prices = (
@@ -88,6 +88,7 @@ def simulate(
         benchmark_prices=scaled_bench,
         risk_free_rate=risk_free_rate,
         rolling_years=rolling_years,
+        time_in_market=time_in_market,
     )
 
     series = [
@@ -198,7 +199,7 @@ def _run_single_loop(
     cfg: RunConfig,
     strategy: Strategy,
     frame: PriceFrame,
-) -> tuple[NDArray[np.float64], list[Trade], tuple[Cashflow, ...]]:
+) -> tuple[NDArray[np.float64], list[Trade], tuple[Cashflow, ...], float]:
     n = len(frame)
     account = Account(
         cfg.initial_capital,
@@ -209,23 +210,26 @@ def _run_single_loop(
     ctx = _BarContext(frame, account)
     equity = np.empty(n, dtype=np.float64)
     prev_date: datetime.date | None = None
+    invested_days = 0
 
     for idx in range(n):
         ctx.advance(idx)
         current_date = frame.dates[idx]
         _apply_contribution(account, cfg.contribution, prev_date, current_date)
         strategy.on_bar(ctx)
+        if len(account) > 0:
+            invested_days += 1
         equity[idx] = account.equity(ctx.prices())
         prev_date = current_date
 
-    return equity, list(account.trades), account.cashflows
+    return equity, list(account.trades), account.cashflows, invested_days / n
 
 
 def _run_composite_loop(
     cfg: RunConfig,
     composite: Composite,
     frame: PriceFrame,
-) -> tuple[NDArray[np.float64], list[Trade], tuple[Cashflow, ...]]:
+) -> tuple[NDArray[np.float64], list[Trade], tuple[Cashflow, ...], float]:
     n = len(frame)
     sleeve_accounts = {
         label: Account(
@@ -241,6 +245,7 @@ def _run_composite_loop(
     equity = np.empty(n, dtype=np.float64)
     cashflows: list[Cashflow] = []
     prev_date: datetime.date | None = None
+    invested_days = 0
 
     for idx in range(n):
         current_date = frame.dates[idx]
@@ -273,6 +278,8 @@ def _run_composite_loop(
             strat.on_bar(ctx)
             total_bar += sleeve_accounts[label].equity(ctx.prices())
 
+        if any(len(acc) > 0 for acc in sleeve_accounts.values()):
+            invested_days += 1
         equity[idx] = total_bar
         prev_date = current_date
 
@@ -280,7 +287,7 @@ def _run_composite_loop(
         (trade for acc in sleeve_accounts.values() for trade in acc.trades),
         key=lambda t: t.date,
     )
-    return equity, all_trades, tuple(cashflows)
+    return equity, all_trades, tuple(cashflows), invested_days / n
 
 
 def _apply_contribution(

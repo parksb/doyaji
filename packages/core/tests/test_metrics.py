@@ -76,6 +76,33 @@ def test_benchmark_beta_and_correlation_identity() -> None:
     assert compute_nav(dates, port, ())[-1] == pytest.approx(1000.0 * port[-1] / port[0])
 
 
+def test_capture_ratios_identity_and_asymmetry() -> None:
+    dates = (
+        date(2024, 1, 31),
+        date(2024, 2, 29),
+        date(2024, 3, 29),
+        date(2024, 4, 30),
+        date(2024, 5, 31),
+    )
+    bench = np.array([100.0, 110.0, 99.0, 108.9, 98.01], dtype=np.float64)
+    port = np.array([100.0, 108.0, 103.68, 111.9744, 107.495424], dtype=np.float64)
+
+    self_summary = summarize(dates, bench, 100.0, (), benchmark_prices=bench)
+    assert self_summary.upside_capture == pytest.approx(1.0, abs=1e-6)
+    assert self_summary.downside_capture == pytest.approx(1.0, abs=1e-6)
+
+    asym_summary = summarize(dates, port, 100.0, (), benchmark_prices=bench)
+    assert asym_summary.upside_capture is not None
+    assert asym_summary.downside_capture is not None
+    assert asym_summary.upside_capture > asym_summary.downside_capture
+    assert asym_summary.upside_capture == pytest.approx(
+        (1.08**12 - 1.0) / (1.10**12 - 1.0), abs=1e-4
+    )
+    assert asym_summary.downside_capture == pytest.approx(
+        (0.96**12 - 1.0) / (0.90**12 - 1.0), abs=1e-4
+    )
+
+
 def test_top_drawdowns_tail_risk_and_monthly_chaining() -> None:
     start = date(2023, 1, 2)
     n = 365
@@ -101,3 +128,25 @@ def test_top_drawdowns_tail_risk_and_monthly_chaining() -> None:
     for ret in summary.monthly.values():
         chained *= 1.0 + ret
     assert chained - 1.0 == pytest.approx(summary.twrr)
+    assert summary.best_day is not None and summary.best_day > 0
+    assert summary.worst_day is not None and summary.worst_day < 0
+    assert 0.0 < summary.daily_win_rate < 1.0
+    assert 0.0 <= summary.yearly_win_rate <= 1.0
+    assert summary.avg_drawdown < 0.0
+    assert summary.avg_drawdown_days > 0.0
+    assert summary.longest_drawdown_days >= 20
+    assert summary.profit_factor is not None and summary.profit_factor > 1.0
+    assert summary.payoff_ratio is not None and summary.payoff_ratio > 0.0
+    assert summary.skew is not None
+    assert summary.kurtosis is not None
+    assert summary.time_in_market == pytest.approx(1.0)
+
+
+def test_time_in_market_respects_explicit_exposure() -> None:
+    dates = (date(2024, 1, 1), date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4))
+    equity = np.array([100.0, 100.0, 105.0, 105.0], dtype=np.float64)
+
+    summary = summarize(dates, equity, 100.0, (), time_in_market=0.5)
+
+    assert summary.time_in_market == pytest.approx(0.5)
+    assert summary.daily_win_rate == pytest.approx(1.0)
