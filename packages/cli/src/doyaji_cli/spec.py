@@ -299,9 +299,7 @@ def _decode_composite_toml(
     sleeves: dict[str, Strategy] = {}
     weights: dict[str, float] = {}
     for sleeve_name, sleeve_cfg in comp_spec.sleeves.items():
-        target = sleeve_cfg.target.strip()
-        if target.endswith(".toml") and not Path(target).is_absolute():
-            target = str((base_dir / target).resolve())
+        target = _resolve_sleeve_target(sleeve_cfg.target, base_dir)
         _, parsed = parse_scenario(target, normalize=normalize)
         if isinstance(parsed, PortfolioSpec):
             sleeves[sleeve_name] = Allocation(
@@ -321,6 +319,17 @@ def _decode_composite_toml(
         name=label or comp_spec.name,
         normalize=normalize,
     )
+
+
+def _resolve_sleeve_target(raw_target: str, base_dir: Path) -> str:
+    target = raw_target.strip()
+    if target.endswith(".toml") and not Path(target).is_absolute():
+        return str((base_dir / target).resolve())
+    if _is_python_target(target):
+        file_part, symbol_name = target.rsplit(":", 1)
+        if not Path(file_part).is_absolute():
+            return f"{(base_dir / file_part).resolve()}:{symbol_name}"
+    return target
 
 
 def _parse_inline_spec(
