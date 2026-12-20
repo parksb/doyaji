@@ -1,0 +1,10 @@
+name = "core_satellite"
+rebalance = "yearly"
+
+[sleeves.core]
+weight = 0.80
+target = "all_weather.toml"
+
+[sleeves.satellite]
+weight = 0.20
+target = "dual_momentum.py:DualMomentum"

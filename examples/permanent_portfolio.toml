@@ -1,0 +1,16 @@
+name = "permanent_portfolio"
+start = "2005-01-01"
+initial_capital = 100000
+rebalance = "none"
+drift_band = 0.10
+benchmark = "SPY"
+currency = "USD"
+
+[weights]
+VTI = 0.25
+TLT = 0.25
+SHY = 0.25
+GLD = 0.25
+
+[proxies]
+VTI = ["SPY"]

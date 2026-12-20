@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import subprocess
 import sys
@@ -340,3 +341,65 @@ def test_cli_sweep_ranks_allocations_offline(tmp_path: Path) -> None:
     data = json.loads(res.stdout)
     assert len(data["results"]) == 3
     assert data["results"][0]["name"] == "VOO:100"
+
+
+def test_cli_runs_all_repository_examples_offline(tmp_path: Path) -> None:
+    examples_dir = Path(__file__).resolve().parents[3] / "examples"
+    start = date(2020, 1, 2)
+    days = 365 * 3 + 30
+    dates = [start + timedelta(days=i) for i in range(days)]
+
+    tickers = ("VTI", "TLT", "IEF", "GLD", "DBC", "SHY", "SPY", "VXUS", "BND", "EFA", "AGG", "IVV")
+    store: dict[str, dict[date, float]] = {}
+    for idx, ticker in enumerate(tickers):
+        drift = 0.03 + 0.015 * (idx % 4)
+        amp = 0.08 if ticker in {"SPY", "VTI", "EFA", "DBC"} else 0.03
+        period = 45.0 + 13.0 * idx
+        store[ticker] = {
+            d: 100.0
+            * ((1.0 + drift) ** (i / 365.0))
+            * (1.0 + amp * math.sin(2.0 * math.pi * i / period))
+            * (0.94 if (i % 97) in (0, 1) else 1.0)
+            for i, d in enumerate(dates)
+        }
+
+    load(
+        tickers,
+        dates[0],
+        dates[-1],
+        provider=SeedProvider(store),
+        cache_path=tmp_path / "prices.db",
+    )
+
+    cases: list[tuple[str, list[str]]] = [
+        ("all_weather.toml", []),
+        ("permanent_portfolio.toml", []),
+        ("three_fund_dca.toml", []),
+        ("core_satellite.toml", []),
+        ("trend_filter.py:sma_200", ["--tickers", "SPY,IEF"]),
+        ("trend_filter.py:golden_cross", ["--tickers", "SPY,IEF"]),
+        ("dual_momentum.py:DualMomentum", []),
+        ("inverse_volatility.py:InverseVolatility", []),
+        ("rsi_mean_reversion.py:RsiMeanReversion", []),
+        ("halloween.py:Halloween", ["--integer"]),
+    ]
+
+    for target, extra_args in cases:
+        res = _run_cli(
+            [
+                "run",
+                str(examples_dir / target),
+                "--start",
+                "2020-01-02",
+                "--end",
+                "2023-01-15",
+                *extra_args,
+                "--offline",
+                "--json",
+            ],
+            cache_dir=tmp_path,
+        )
+        assert res.returncode == 0, f"{target} failed: {res.stderr}"
+        payload = json.loads(res.stdout)
+        assert payload["final_equity"] > 0.0, target
+        assert payload["execution"]["trade_count"] > 0, target

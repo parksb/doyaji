@@ -1,0 +1,22 @@
+name = "three_fund_dca"
+start = "2008-01-01"
+initial_capital = 10000
+rebalance = "quarterly"
+fee_bps = 5.0
+slippage_bps = 2.0
+benchmark = "SPY"
+currency = "USD"
+
+[contribution]
+amount = 1000
+cadence = "monthly"
+
+[weights]
+VTI = 0.60
+VXUS = 0.20
+BND = 0.20
+
+[proxies]
+VTI = ["SPY"]
+VXUS = ["EFA"]
+BND = ["AGG"]
