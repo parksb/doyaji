@@ -60,7 +60,7 @@ class FredProvider:
                 f"Failed to download FRED series '{series_id}': {err}",
                 hint="Check network access or provide a local CSV via --csv-dir.",
             ) from err
-        return _parse_csv_text(text, start, end)
+        return _parse_csv_text(text, start, end, allow_zero=True)
 
 
 class FdrProvider:
@@ -127,7 +127,13 @@ class RouterProvider:
         return self._yahoo.fetch(ticker, start, end)
 
 
-def _parse_csv_text(text: str, start: date, end: date) -> dict[date, float]:
+def _parse_csv_text(
+    text: str,
+    start: date,
+    end: date,
+    *,
+    allow_zero: bool = False,
+) -> dict[date, float]:
     reader = csv.DictReader(io.StringIO(text))
     if not reader.fieldnames:
         return {}
@@ -150,7 +156,8 @@ def _parse_csv_text(text: str, start: date, end: date) -> dict[date, float]:
             price = float(raw_val)
         except ValueError:
             continue
-        if start <= day <= end and price > 0:
+        valid_price = price >= 0.0 if allow_zero else price > 0.0
+        if start <= day <= end and valid_price:
             series[day] = price
     return series
 

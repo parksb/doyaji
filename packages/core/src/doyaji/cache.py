@@ -235,7 +235,12 @@ def _upsert_prices(
     if not series:
         return
 
-    rows = [(ticker, day.isoformat(), float(price)) for day, price in series.items() if price > 0]
+    allow_zero = ticker.startswith("FRED:")
+    rows = [
+        (ticker, day.isoformat(), float(price))
+        for day, price in series.items()
+        if (price >= 0.0 if allow_zero else price > 0.0)
+    ]
     conn.executemany(
         """
         INSERT INTO prices (ticker, day, close)

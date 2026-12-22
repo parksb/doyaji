@@ -58,7 +58,8 @@ def asset_correlations(
         return {}
 
     returns = np.column_stack([_daily_returns(frame.series(t)) for t in valid])
-    corr_matrix = np.corrcoef(returns, rowvar=False)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        corr_matrix = np.corrcoef(returns, rowvar=False)
     result: dict[str, dict[str, float]] = {}
 
     for i, row_ticker in enumerate(valid):
@@ -79,6 +80,7 @@ def summarize(
     nav: NDArray[np.float64] | None = None,
     benchmark_prices: NDArray[np.float64] | None = None,
     risk_free_rate: float = 0.0,
+    risk_free_series: NDArray[np.float64] | None = None,
     rolling_years: Sequence[int] = (),
     time_in_market: float | None = None,
 ) -> Summary:
@@ -98,9 +100,14 @@ def summarize(
     avg_dd, avg_dd_days, longest_dd_days = _drawdown_stats(episodes, dates[-1])
 
     daily_returns = _daily_returns(active_nav)
+    rf_series = (
+        risk_free_series
+        if risk_free_series is not None and len(risk_free_series) == len(daily_returns)
+        else None
+    )
     volatility = _annualized_volatility(daily_returns)
-    sharpe = _sharpe_ratio(daily_returns, volatility, risk_free_rate)
-    sortino = _sortino_ratio(daily_returns, risk_free_rate)
+    sharpe = _sharpe_ratio(daily_returns, volatility, risk_free_rate, rf_series=rf_series)
+    sortino = _sortino_ratio(daily_returns, risk_free_rate, rf_series=rf_series)
     calmar = (cagr / abs(mdd.depth)) if mdd.depth < 0 else None
     var_95, cvar_95 = _tail_risk(daily_returns)
     profit_factor, payoff_ratio = _gain_loss_ratios(daily_returns)
@@ -110,6 +117,7 @@ def summarize(
         daily_returns,
         benchmark_prices,
         risk_free_rate=risk_free_rate,
+        rf_series=rf_series,
     )
     yearly = _yearly_twrr(dates, active_nav)
     monthly = _monthly_twrr(dates, active_nav)
@@ -332,23 +340,39 @@ def _sharpe_ratio(
     returns: NDArray[np.float64],
     volatility: float,
     risk_free_rate: float,
+    *,
+    rf_series: NDArray[np.float64] | None = None,
 ) -> float:
-    if len(returns) < 2 or volatility <= 0:
+    if len(returns) < 2:
+        return 0.0
+    if rf_series is not None:
+        excess = returns - rf_series
+        excess_vol = float(np.std(excess, ddof=1) * math.sqrt(_TRADING_DAYS_PER_YEAR))
+        if excess_vol <= 0:
+            return 0.0
+        return float((np.mean(excess) * _TRADING_DAYS_PER_YEAR) / excess_vol)
+    if volatility <= 0:
         return 0.0
     ann_mean = float(np.mean(returns) * _TRADING_DAYS_PER_YEAR)
     return float((ann_mean - risk_free_rate) / volatility)
 
 
-def _sortino_ratio(returns: NDArray[np.float64], risk_free_rate: float) -> float:
+def _sortino_ratio(
+    returns: NDArray[np.float64],
+    risk_free_rate: float,
+    *,
+    rf_series: NDArray[np.float64] | None = None,
+) -> float:
     if len(returns) < 2:
         return 0.0
-    daily_rf = risk_free_rate / _TRADING_DAYS_PER_YEAR
-    downside = np.minimum(returns - daily_rf, 0.0)
+    daily_rf = rf_series if rf_series is not None else risk_free_rate / _TRADING_DAYS_PER_YEAR
+    excess = returns - daily_rf
+    downside = np.minimum(excess, 0.0)
     downside_dev = float(math.sqrt(float(np.mean(downside * downside)) * _TRADING_DAYS_PER_YEAR))
     if downside_dev <= 0:
         return 0.0
-    ann_mean = float(np.mean(returns) * _TRADING_DAYS_PER_YEAR)
-    return float((ann_mean - risk_free_rate) / downside_dev)
+    ann_excess = float(np.mean(excess) * _TRADING_DAYS_PER_YEAR)
+    return float(ann_excess / downside_dev)
 
 
 def _tail_risk(returns: NDArray[np.float64]) -> tuple[float, float]:
@@ -396,6 +420,7 @@ def _benchmark_stats(
     benchmark_prices: NDArray[np.float64] | None,
     *,
     risk_free_rate: float,
+    rf_series: NDArray[np.float64] | None = None,
 ) -> tuple[float | None, float | None, float | None, float | None, float | None]:
     if benchmark_prices is None or len(portfolio_returns) < 2:
         return None, None, None, None, None
@@ -416,7 +441,12 @@ def _benchmark_stats(
 
     ann_port = float(np.mean(portfolio_returns) * _TRADING_DAYS_PER_YEAR)
     ann_bench = float(np.mean(bench_returns) * _TRADING_DAYS_PER_YEAR)
-    alpha = (ann_port - risk_free_rate) - beta * (ann_bench - risk_free_rate)
+    ann_rf = (
+        float(np.mean(rf_series) * _TRADING_DAYS_PER_YEAR)
+        if rf_series is not None
+        else risk_free_rate
+    )
+    alpha = (ann_port - ann_rf) - beta * (ann_bench - ann_rf)
 
     active = portfolio_returns - bench_returns
     te = float(np.std(active, ddof=1) * math.sqrt(_TRADING_DAYS_PER_YEAR))
