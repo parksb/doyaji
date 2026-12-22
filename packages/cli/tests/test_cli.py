@@ -432,6 +432,8 @@ def test_cli_html_report_uses_consistent_colors_sidebar_and_trade_markers(tmp_pa
     assert res_split.returncode == 0, res_split.stderr
     split_html = split_report.read_text(encoding="utf-8")
     assert '<div class="layout-split"' in split_html
+    assert '<div class="side-primary">' in split_html
+    assert "max-width:1520px" in split_html
     assert "Key Performance Metrics" in split_html
     assert "EOY Returns" in split_html
     assert "Cumulative Returns (%)" in split_html

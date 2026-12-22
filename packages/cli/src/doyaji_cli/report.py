@@ -54,7 +54,7 @@ _TRADE_STYLES = {
 _REPORT_CSS = """
 *{box-sizing:border-box;}
 body{font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
-  max-width:1320px;margin:24px auto;padding:0 24px 48px;color:#111827;background:#fff;
+  max-width:1520px;margin:24px auto;padding:0 24px 48px;color:#111827;background:#fff;
   -webkit-font-smoothing:antialiased;}
 header.top{padding-bottom:14px;border-bottom:1px solid #e5e7eb;margin-bottom:22px;}
 .title-row{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:10px;}
@@ -67,6 +67,8 @@ p.meta{color:#6b7280;margin:4px 0 0;font-size:.86rem;}
   gap:24px;align-items:start;}
 .main-col{min-width:0;display:flex;flex-direction:column;gap:18px;}
 .side-col{min-width:0;display:flex;flex-direction:column;gap:20px;}
+.side-col>*{min-width:0;}
+.side-primary{min-width:0;display:flex;flex-direction:column;gap:20px;}
 .chart-card{border:1px solid #edf0f4;border-radius:8px;padding:10px 10px 6px;background:#fff;}
 .chart-summary{margin-top:6px;padding:8px 6px 2px;border-top:1px solid #f1f5f9;}
 .chart-summary table{font-size:.73rem;}
@@ -101,7 +103,9 @@ tr.sep:hover td{background:#e2e8f0;}
   border-radius:6px;font-size:.84rem;margin:0 0 18px;}
 footer{margin-top:28px;padding-top:14px;border-top:1px solid #e5e7eb;
   font-size:.78rem;color:#6b7280;line-height:1.55;}
-@media(max-width:980px){.layout-split{grid-template-columns:1fr;}}
+@media(max-width:1120px){.layout-split{grid-template-columns:1fr;}
+  .side-col{display:contents;}.side-primary{order:-1;}.main-col{order:0;}
+  .side-col>:not(.side-primary){order:1;}}
 @media print{body{margin:0;padding:12px;}.chart-card{break-inside:avoid;}}
 """
 
@@ -173,16 +177,20 @@ def _build_split_body(
     colors: dict[str, str],
     charts_html: str,
 ) -> str:
-    sidebar_sections = [
-        _build_sidebar_metrics_table(comparison, colors),
-        _build_rolling_table(comparison),
+    primary_sections = [
         _build_weights_block(comparison, colors),
+        _build_sidebar_metrics_table(comparison, colors),
+    ]
+    primary_inner = "".join(section for section in primary_sections if section)
+    primary_html = f'<div class="side-primary">{primary_inner}</div>' if primary_inner else ""
+    secondary_sections = [
+        _build_rolling_table(comparison),
         _build_top_drawdowns_table(comparison),
         _build_eoy_table(comparison, colors),
     ]
-    sidebar_html = "".join(section for section in sidebar_sections if section)
+    sidebar_html = primary_html + "".join(section for section in secondary_sections if section)
     count = len(comparison.results)
-    side_width = 450 if count == 4 else (420 if count == 3 else 395)
+    side_width = 560 if count == 4 else (480 if count == 3 else 420)
     return (
         f'<div class="layout-split" style="--side-w:{side_width}px">'
         f'<div class="main-col">{charts_html}</div>'
@@ -199,9 +207,9 @@ def _build_wide_body(
     top_tables = "".join(
         f'<section class="wide-block">{tbl}</section>'
         for tbl in (
+            _build_execution_table(comparison, colors),
             _build_performance_table(comparison, colors),
             _build_risk_benchmark_table(comparison, colors),
-            _build_execution_table(comparison, colors),
         )
         if tbl
     )
