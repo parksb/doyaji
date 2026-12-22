@@ -11,6 +11,7 @@ class DualMomentum:
 
     name = "dual_momentum"
     tickers: tuple[str, ...] = ("SPY", "EFA", "SHY", "AGG")
+    warmup_days: int = 252
 
     def __init__(
         self,
@@ -26,6 +27,7 @@ class DualMomentum:
         self.cash = cash.upper()
         self.bond = bond.upper()
         self.lookback = lookback
+        self.warmup_days = lookback
         self.tickers = tuple(
             dict.fromkeys((self.equity_us, self.equity_intl, self.cash, self.bond))
         )

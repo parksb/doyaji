@@ -13,6 +13,7 @@ class InverseVolatility:
 
     name = "inverse_volatility"
     tickers: tuple[str, ...] = ("SPY", "TLT", "GLD", "DBC")
+    warmup_days: int = 61
 
     def __init__(
         self,
@@ -22,6 +23,7 @@ class InverseVolatility:
     ) -> None:
         self.tickers = tuple(t.strip().upper() for t in tickers if t.strip())
         self.lookback = lookback
+        self.warmup_days = lookback + 1
         self._last_month: tuple[int, int] | None = None
 
     def on_bar(self, ctx: doyaji.Context) -> None:

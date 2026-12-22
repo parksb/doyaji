@@ -11,6 +11,7 @@ class RsiMeanReversion:
 
     name = "rsi_mean_reversion"
     tickers = ("SPY",)
+    warmup_days: int = 200
 
     def __init__(
         self,
@@ -27,6 +28,7 @@ class RsiMeanReversion:
         self.trend_window = trend_window
         self.entry_rsi = entry_rsi
         self.exit_rsi = exit_rsi
+        self.warmup_days = max(self.trend_window, self.rsi_period + 1)
 
     def on_bar(self, ctx: doyaji.Context) -> None:
         window = max(self.trend_window, self.rsi_period + 1)
