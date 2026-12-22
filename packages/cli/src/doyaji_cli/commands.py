@@ -23,6 +23,7 @@ VGIT = 0.40
 
 SortMetric = Literal["sharpe", "cagr", "twrr", "calmar", "mdd", "volatility"]
 RebalanceChoice = Literal["none", "monthly", "quarterly", "yearly"]
+ExecutionChoice = Literal["close", "next_close"]
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,9 @@ class BacktestOptions:
     capital: float | None = None
     fee_bps: float | None = None
     slippage_bps: float | None = None
+    execution: ExecutionChoice | None = None
+    rf: str | None = None
+    cash_yield: str | None = None
     integer: bool = False
     monthly_add: float | None = None
     benchmark: str | None = None
@@ -61,6 +65,7 @@ class ScenarioOptions(BacktestOptions):
     rebalance: RebalanceChoice | None = None
     drift_band: float | None = None
     tickers: str | None = None
+    warmup: int | None = None
     normalize: bool = False
     dry_run: bool = False
     quiet: Annotated[bool, Parameter(name=["--quiet", "-q"])] = False
@@ -119,6 +124,8 @@ def exec_run(target: str, opts: ScenarioOptions) -> None:
         fractional=False if opts.integer else None,
         fee_bps=opts.fee_bps,
         slippage_bps=opts.slippage_bps,
+        execution=opts.execution,
+        cash_yield=opts.cash_yield,
         benchmark=opts.benchmark,
         currency=opts.currency,
         real=opts.real,
@@ -126,6 +133,8 @@ def exec_run(target: str, opts: ScenarioOptions) -> None:
         cpi_ticker=opts.cpi_ticker,
         csv_dir=opts.csv_dir,
         rolling_years=rolling_years,
+        risk_free_rate=opts.rf if opts.rf is not None else 0.0,
+        warmup_days=opts.warmup,
         name=label,
         offline=opts.offline,
         refresh=opts.refresh,
@@ -209,6 +218,8 @@ def exec_compare(targets: tuple[str, ...], opts: ScenarioOptions) -> None:
         fractional=False if opts.integer else None,
         fee_bps=opts.fee_bps,
         slippage_bps=opts.slippage_bps,
+        execution=opts.execution,
+        cash_yield=opts.cash_yield,
         benchmark=opts.benchmark,
         currency=opts.currency,
         real=opts.real,
@@ -216,6 +227,8 @@ def exec_compare(targets: tuple[str, ...], opts: ScenarioOptions) -> None:
         cpi_ticker=opts.cpi_ticker,
         csv_dir=opts.csv_dir,
         rolling_years=rolling_years,
+        risk_free_rate=opts.rf if opts.rf is not None else 0.0,
+        warmup_days=opts.warmup,
         offline=opts.offline,
         refresh=opts.refresh,
     )
@@ -288,6 +301,8 @@ def exec_sweep(
         fractional=False if opts.integer else None,
         fee_bps=opts.fee_bps,
         slippage_bps=opts.slippage_bps,
+        execution=opts.execution,
+        cash_yield=opts.cash_yield,
         contribution=contribution,
         benchmark=opts.benchmark,
         currency=opts.currency,
@@ -296,6 +311,7 @@ def exec_sweep(
         cpi_ticker=opts.cpi_ticker,
         csv_dir=opts.csv_dir,
         rolling_years=parse_rolling(opts.rolling),
+        risk_free_rate=opts.rf if opts.rf is not None else 0.0,
         offline=opts.offline,
         refresh=opts.refresh,
     )

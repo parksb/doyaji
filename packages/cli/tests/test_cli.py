@@ -468,3 +468,48 @@ def test_cli_html_report_uses_consistent_colors_sidebar_and_trade_markers(tmp_pa
     assert "Performance Summary" in wide_html
     assert '<div class="layout-split"' not in wide_html
     assert "Trades: On" in wide_html
+
+
+def test_cli_supports_execution_rf_cash_yield_and_warmup_flags(tmp_path: Path) -> None:
+    _seed_cache(tmp_path)
+    report_path = tmp_path / "quant_flags.html"
+
+    res = _run_cli(
+        [
+            "compare",
+            "bal=VOO:60,VGIT:40",
+            "spy=SPY:100",
+            "--start",
+            "2020-02-03",
+            "--end",
+            "2023-12-29",
+            "--benchmark",
+            "SPY",
+            "--execution",
+            "next_close",
+            "--rf",
+            "4%",
+            "--cash-yield",
+            "rf",
+            "--warmup",
+            "5",
+            "--offline",
+            "--html",
+            str(report_path),
+            "--json",
+        ],
+        cache_dir=tmp_path,
+    )
+    assert res.returncode == 0, res.stderr
+    payload = json.loads(res.stdout)
+    ex = payload["results"][0]["execution"]
+    assert ex["execution"] == "next_close"
+    assert ex["risk_free_rate"] == "4.00%"
+    assert ex["cash_yield"] == "4.00%"
+    assert ex["warmup_days"] == 5
+
+    html_doc = report_path.read_text(encoding="utf-8")
+    assert "RF: 4.00%" in html_doc
+    assert "Next Close" in html_doc
+    assert "Cash 4.00%" in html_doc
+    assert "Warmup 5d" in html_doc

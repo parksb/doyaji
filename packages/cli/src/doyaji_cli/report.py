@@ -128,6 +128,15 @@ def _build_html_document(
 ) -> str:
     unit = f"{comparison.currency} (Real)" if comparison.real else comparison.currency
     bench_note = f", Benchmark: {comparison.benchmark}" if comparison.benchmark else ""
+    rf_val = next(
+        (
+            r.execution.risk_free_rate
+            for r in comparison.results
+            if r.execution and r.execution.risk_free_rate
+        ),
+        None,
+    )
+    rf_note = f", RF: {rf_val}" if rf_val else ""
     warnings_html = _format_warnings_html(comparison)
     provenance_html = _format_provenance_html(comparison)
     badges_html = _format_strategy_badges(comparison, colors)
@@ -147,7 +156,8 @@ def _build_html_document(
         '<div class="title-row">'
         "<h1>Doyaji Backtest Tear-Sheet</h1>"
         f'<p class="meta">{comparison.start} to {comparison.end} '
-        f"({comparison.days:,} days, {html.escape(unit)}{html.escape(bench_note)})</p>"
+        f"({comparison.days:,} days, {html.escape(unit)}"
+        f"{html.escape(bench_note)}{html.escape(rf_note)})</p>"
         "</div>"
         f"{badges_html}"
         "</header>"
@@ -1229,10 +1239,15 @@ def _build_weights_block(comparison: Comparison, colors: dict[str, str]) -> str:
         )
         shares = "Fractional" if ex.fractional else "Integer"
         fees = f"{ex.fee_bps:g}/{ex.slippage_bps:g} bps"
+        extras = [shares, fees, _fmt_execution(ex.execution)]
+        if ex.warmup_days > 0:
+            extras.append(f"Warmup {ex.warmup_days}d")
+        if ex.cash_yield:
+            extras.append(f"Cash {ex.cash_yield}")
         items.append(
             f'<li><span class="kv-name">{_swatch_html(colors[res.name])}'
             f"{html.escape(res.name)}</span><br>"
-            f"{html.escape(weights_txt)} | {shares} | {fees}</li>"
+            f"{html.escape(weights_txt)} | {html.escape(' | '.join(extras))}</li>"
         )
     if not items:
         return ""
@@ -1350,8 +1365,10 @@ def _build_execution_table(comparison: Comparison, colors: dict[str, str]) -> st
                 _strategy_cell(r.name, colors[r.name]),
                 html.escape(weights_txt),
                 html.escape(_fmt_rebalance(r)),
+                html.escape(_fmt_execution(ex.execution)),
                 html.escape("Fractional" if ex.fractional else "Integer"),
                 html.escape(f"{ex.fee_bps:g} / {ex.slippage_bps:g} bps"),
+                html.escape(ex.cash_yield or "0%"),
                 html.escape(str(ex.trade_count)),
                 html.escape(f"{ex.total_fees:,.2f}"),
                 html.escape(_fmt_rate(ex.annual_turnover)),
@@ -1365,8 +1382,10 @@ def _build_execution_table(comparison: Comparison, colors: dict[str, str]) -> st
             "Strategy",
             "Weights",
             "Rebalance",
+            "Fill",
             "Shares",
             "Fee / Slip",
+            "Cash Yield",
             "Trades",
             "Fees",
             "Turnover/y",
@@ -1498,6 +1517,10 @@ def _fmt_capture(value: float | None) -> str:
     if value is None:
         return "-"
     return f"{value * 100:.1f}%"
+
+
+def _fmt_execution(mode: str) -> str:
+    return "Next Close" if mode == "next_close" else "Close"
 
 
 def _fmt_rebalance(result: Result) -> str:
