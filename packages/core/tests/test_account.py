@@ -84,3 +84,46 @@ def test_deposit_and_withdraw_record_cashflows() -> None:
     with pytest.raises(DoyajiError) as exc_info:
         account.withdraw(10_000.0, on=DAY)
     assert exc_info.value.code == "INSUFFICIENT_CASH"
+
+
+def test_invest_cash_buys_underweight_assets_without_selling() -> None:
+    account = Account(10_000.0)
+    account.rebalance({"VOO": 0.6, "VGIT": 0.4}, {"VOO": 100.0, "VGIT": 100.0}, on=DAY)
+
+    account.deposit(1_000.0, on=DAY)
+    trades = account.invest_cash(
+        {"VOO": 0.6, "VGIT": 0.4},
+        {"VOO": 150.0, "VGIT": 100.0},
+        on=DAY,
+    )
+
+    assert len(trades) == 1
+    assert trades[0].side == "buy"
+    assert trades[0].ticker == "VGIT"
+    assert account.cash == pytest.approx(0.0, abs=1e-6)
+
+
+def test_raise_cash_sells_overweight_first_and_covers_costs() -> None:
+    account = Account(10_000.0, fee_bps=10.0, slippage_bps=5.0)
+    account.rebalance({"VOO": 0.6, "VGIT": 0.4}, {"VOO": 100.0, "VGIT": 100.0}, on=DAY)
+
+    trades = account.raise_cash(
+        1_000.0,
+        {"VOO": 150.0, "VGIT": 100.0},
+        on=DAY,
+        target_weights={"VOO": 0.6, "VGIT": 0.4},
+    )
+
+    assert len(trades) == 1
+    assert trades[0].side == "sell"
+    assert trades[0].ticker == "VOO"
+    assert account.cash == pytest.approx(1_000.0, abs=1e-4)
+
+
+def test_accrue_interest_grows_cash_without_recording_cashflow() -> None:
+    account = Account(10_000.0)
+    earned = account.accrue_interest(0.001)
+
+    assert earned == pytest.approx(10.0)
+    assert account.cash == pytest.approx(10_010.0)
+    assert account.cashflows == ()

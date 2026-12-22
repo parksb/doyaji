@@ -200,3 +200,170 @@ def test_sweep_guards_excessive_combinations() -> None:
     with pytest.raises(doyaji.DoyajiError) as exc_info:
         doyaji.sweep(["A", "B", "C", "D"], step=5, max_combos=50)
     assert exc_info.value.code == "SWEEP_TOO_LARGE"
+
+
+def test_withdrawal_liquidates_holdings_and_warns_on_depletion() -> None:
+    frame = _synthetic_frame(200)
+    spec = PortfolioSpec(
+        name="retirement",
+        weights={"VOO": 0.6, "VGIT": 0.4},
+        rebalance=Rebalance.NONE,
+        initial_capital=10_000.0,
+        contribution=Contribution(amount=-2_500.0, cadence=Cadence.MONTHLY),
+    )
+
+    result = doyaji.run(spec, prices=frame)
+
+    assert result.net_contributed < 10_000.0
+    assert any(t.side == "sell" for t in result.trades)
+    assert result.final_equity == pytest.approx(0.0, abs=1e-6)
+    assert any("depleted" in w for w in result.warnings)
+
+
+def test_dca_invests_immediately_without_periodic_rebalance() -> None:
+    frame = _synthetic_frame(180)
+    spec = PortfolioSpec(
+        name="dca_no_rebal",
+        weights={"VOO": 0.6, "VGIT": 0.4},
+        rebalance=Rebalance.NONE,
+        initial_capital=10_000.0,
+        contribution=Contribution(amount=1_000.0, cadence=Cadence.MONTHLY),
+    )
+
+    result = doyaji.run(spec, prices=frame)
+
+    assert not any(t.side == "sell" for t in result.trades)
+    buy_dates = {t.date for t in result.trades if t.side == "buy"}
+    assert len(buy_dates) >= 6
+
+
+def test_composite_sleeve_rebalance_charges_real_fees_and_records_trades() -> None:
+    frame = _synthetic_frame(400)
+    comp_zero = doyaji.Composite(
+        {
+            "equity": doyaji.buy_and_hold({"VOO": 1.0}),
+            "bond": doyaji.buy_and_hold({"VGIT": 1.0}),
+        },
+        weights={"equity": 0.6, "bond": 0.4},
+        rebalance="quarterly",
+    )
+    comp_fee = doyaji.Composite(
+        {
+            "equity": doyaji.buy_and_hold({"VOO": 1.0}),
+            "bond": doyaji.buy_and_hold({"VGIT": 1.0}),
+        },
+        weights={"equity": 0.6, "bond": 0.4},
+        rebalance="quarterly",
+    )
+
+    res_zero = doyaji.run(comp_zero, prices=frame, initial_capital=10_000.0, fee_bps=0.0)
+    res_fee = doyaji.run(comp_fee, prices=frame, initial_capital=10_000.0, fee_bps=50.0)
+
+    assert res_fee.execution is not None
+    assert res_fee.execution.total_fees > 0.0
+    assert res_fee.execution.annual_turnover > 0.0
+    assert any(t.side == "sell" for t in res_fee.trades)
+    assert res_fee.final_equity < res_zero.final_equity
+
+
+def test_warmup_days_prefetches_history_and_aligns_start_date() -> None:
+    frame = _synthetic_frame(80)
+    eval_start = frame.dates[25]
+    seen_first_len: list[int] = []
+
+    def sma_20(ctx: doyaji.Context) -> dict[str, float] | None:
+        hist = ctx.history("VOO", 20)
+        if not seen_first_len:
+            seen_first_len.append(len(hist))
+        if len(hist) < 20:
+            return None
+        return {"VOO": 1.0} if float(hist[-1]) >= float(hist.mean()) else {"VGIT": 1.0}
+
+    sma_20_strat = doyaji.adapt(sma_20, name="sma", tickers=["VOO", "VGIT"], warmup_days=20)
+
+    comparison = doyaji.compare(
+        {"sma": sma_20_strat, "bh": doyaji.buy_and_hold({"VOO": 1.0})},
+        prices=frame,
+        tickers=["VOO", "VGIT"],
+        start=eval_start,
+    )
+
+    sma_res, bh_res = comparison.results
+    assert seen_first_len == [20]
+    assert sma_res.start == eval_start
+    assert bh_res.start == eval_start
+    assert sma_res.summary.time_in_market == pytest.approx(1.0)
+    assert sma_res.warnings == []
+
+    short_res = doyaji.run(
+        sma_20_strat,
+        prices=frame,
+        tickers=["VOO", "VGIT"],
+        start=frame.dates[5],
+    )
+    assert any("Insufficient warmup" in w for w in short_res.warnings)
+
+
+def test_next_close_execution_defers_orders_to_next_bar() -> None:
+    start = date(2024, 1, 2)
+    dates = tuple(start + timedelta(days=i) for i in range(6))
+    voo = np.array([100.0, 100.0, 80.0, 110.0, 110.0, 110.0], dtype=np.float64).reshape(-1, 1)
+    frame = PriceFrame(dates=dates, tickers=("VOO",), prices=voo)
+
+    def buy_dip(ctx: doyaji.Context) -> dict[str, float] | None:
+        return {"VOO": 1.0} if ctx.price("VOO") <= 85.0 and "VOO" not in ctx.account else None
+
+    res_close = doyaji.run(buy_dip, prices=frame, tickers=["VOO"], execution="close")
+    res_next = doyaji.run(buy_dip, prices=frame, tickers=["VOO"], execution="next_close")
+
+    assert res_close.trades[0].date == dates[2]
+    assert res_close.trades[0].price == pytest.approx(80.0)
+    assert res_next.trades[0].date == dates[3]
+    assert res_next.trades[0].price == pytest.approx(110.0)
+    assert res_next.execution is not None
+    assert res_next.execution.execution == "next_close"
+    assert res_close.final_equity > res_next.final_equity
+
+
+def test_time_varying_risk_free_rate_and_cash_yield() -> None:
+    start = date(2024, 1, 2)
+    days = 260
+    dates = tuple(start + timedelta(days=i) for i in range(days))
+    idx = np.arange(days, dtype=np.float64)
+    voo = 100.0 * (1.10 ** (idx / 365.0)) * (1.0 + 0.02 * np.sin(idx / 10.0))
+    dtb3 = np.full(days, 5.0, dtype=np.float64)
+    frame = PriceFrame(
+        dates=dates,
+        tickers=("VOO", "FRED:DTB3"),
+        prices=np.column_stack([voo, dtb3]),
+    )
+
+    def hold_cash(ctx: doyaji.Context) -> dict[str, float] | None:
+        return None
+
+    res_cash = doyaji.run(
+        hold_cash,
+        prices=frame,
+        tickers=["VOO"],
+        initial_capital=10_000.0,
+        risk_free_rate="FRED:DTB3",
+        cash_yield="rf",
+    )
+    res_zero_rf = doyaji.run(
+        doyaji.buy_and_hold({"VOO": 1.0}),
+        prices=frame,
+        risk_free_rate=0.0,
+    )
+    res_tbill_rf = doyaji.run(
+        doyaji.buy_and_hold({"VOO": 1.0}),
+        prices=frame,
+        risk_free_rate="FRED:DTB3",
+    )
+
+    expected_growth = (1.0 + 0.05 / 365.0) ** (days - 1)
+    assert res_cash.final_equity == pytest.approx(10_000.0 * expected_growth, rel=1e-4)
+    assert res_tbill_rf.summary.sharpe < res_zero_rf.summary.sharpe
+    assert "FRED:DTB3" not in res_tbill_rf.correlations
+    assert res_cash.execution is not None
+    assert res_cash.execution.risk_free_rate == "FRED:DTB3"
+    assert res_cash.execution.cash_yield == "FRED:DTB3"

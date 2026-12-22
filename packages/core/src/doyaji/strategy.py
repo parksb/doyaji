@@ -29,11 +29,13 @@ class Context(Protocol):
 
     def history(self, ticker: str, window: int | None = None) -> NDArray[np.float64]: ...
 
-    def buy(self, ticker: str, shares: float) -> Trade: ...
+    def buy(self, ticker: str, shares: float) -> Trade | None: ...
 
-    def sell(self, ticker: str, shares: float) -> Trade: ...
+    def sell(self, ticker: str, shares: float) -> Trade | None: ...
 
     def rebalance(self, target_weights: Mapping[str, float]) -> list[Trade]: ...
+
+    def invest_cash(self, target_weights: Mapping[str, float]) -> list[Trade]: ...
 
 
 @runtime_checkable
@@ -79,6 +81,8 @@ class Allocation:
         if should_rebalance:
             ctx.rebalance(self.weights)
             self._initialized = True
+        elif _deposited_on(ctx.account, ctx.date):
+            ctx.invest_cash(self.weights)
 
         self._last_date = ctx.date
 
@@ -116,6 +120,7 @@ class Composite:
         self.rebalance = Rebalance(rebalance)
         self.name = name
         self.tickers = _collect_sleeve_tickers(adapted)
+        self.warmup_days = _collect_sleeve_warmup(adapted)
 
     def on_bar(self, ctx: Context) -> None:
         raise DoyajiError(
@@ -139,6 +144,7 @@ def adapt(
     *,
     name: str | None = None,
     tickers: Sequence[str] = (),
+    warmup_days: int | None = None,
 ) -> Strategy:
     """Normalize a Strategy object or plain weight-returning function into a Strategy."""
     if isinstance(strategy, Strategy):
@@ -147,7 +153,15 @@ def adapt(
     if callable(strategy):
         label = name or getattr(strategy, "__name__", "strategy")
         declared = tuple(t.strip().upper() for t in tickers if t.strip())
-        return _CallableStrategy(strategy, name=label, tickers=declared)
+        resolved_warmup = (
+            warmup_days if warmup_days is not None else int(getattr(strategy, "warmup_days", 0))
+        )
+        return _CallableStrategy(
+            strategy,
+            name=label,
+            tickers=declared,
+            warmup_days=max(0, resolved_warmup),
+        )
 
     raise DoyajiError(
         "INVALID_STRATEGY",
@@ -177,15 +191,32 @@ def period_changed(
 
 
 class _CallableStrategy:
-    def __init__(self, fn: WeightFn, *, name: str, tickers: tuple[str, ...]) -> None:
+    def __init__(
+        self,
+        fn: WeightFn,
+        *,
+        name: str,
+        tickers: tuple[str, ...],
+        warmup_days: int = 0,
+    ) -> None:
         self._fn = fn
         self.name = name
         self.tickers = tickers
+        self.warmup_days = warmup_days
 
     def on_bar(self, ctx: Context) -> None:
         target = self._fn(ctx)
         if target is not None:
             ctx.rebalance(target)
+
+
+def _deposited_on(account: Account, day: datetime.date) -> bool:
+    for cf in reversed(account.cashflows):
+        if cf.date < day:
+            return False
+        if cf.date == day and cf.amount > 0:
+            return True
+    return False
 
 
 def _should_rebalance(
@@ -296,3 +327,10 @@ def _collect_sleeve_tickers(sleeves: Mapping[str, Strategy]) -> tuple[str, ...]:
                 seen.add(ticker)
                 ordered.append(ticker)
     return tuple(ordered)
+
+
+def _collect_sleeve_warmup(sleeves: Mapping[str, Strategy]) -> int:
+    return max(
+        (max(0, int(getattr(strat, "warmup_days", 0) or 0)) for strat in sleeves.values()),
+        default=0,
+    )

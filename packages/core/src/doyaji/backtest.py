@@ -2,17 +2,25 @@ from __future__ import annotations
 
 import datetime
 import math
+from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
 from doyaji.data import Provider, load
-from doyaji.engine import RunConfig, asset_only_tickers, simulate
+from doyaji.engine import (
+    RunConfig,
+    asset_only_tickers,
+    resolve_cash_yield_spec,
+    simulate,
+    slice_frame,
+)
 from doyaji.metrics import asset_correlations
 from doyaji.models import (
     Comparison,
     Contribution,
     DoyajiError,
+    Execution,
     PortfolioSpec,
     PriceFrame,
     Rebalance,
@@ -36,6 +44,8 @@ def run(
     fractional: bool | None = None,
     fee_bps: float | None = None,
     slippage_bps: float | None = None,
+    execution: Execution | str | None = None,
+    cash_yield: float | str | None = None,
     contribution: Contribution | None = None,
     benchmark: str | None = None,
     currency: str | None = None,
@@ -43,7 +53,8 @@ def run(
     fx_ticker: str | None = None,
     cpi_ticker: str = "FRED:CPIAUCSL",
     rolling_years: Sequence[int] = (),
-    risk_free_rate: float = 0.0,
+    risk_free_rate: float | str = 0.0,
+    warmup_days: int | None = None,
     name: str | None = None,
     provider: Provider | None = None,
     csv_dir: Path | None = None,
@@ -52,6 +63,7 @@ def run(
     cache_path: Path | None = None,
 ) -> Result:
     """Run a single backtest over aligned daily prices and return a typed Result."""
+    resolved_rf = _normalize_rate_spec(risk_free_rate, allow_rf_alias=False)
     cfg = _resolve_config(
         strategy,
         tickers=tickers,
@@ -62,34 +74,46 @@ def run(
         fractional=fractional,
         fee_bps=fee_bps,
         slippage_bps=slippage_bps,
+        execution=execution,
+        cash_yield=cash_yield,
         contribution=contribution,
         benchmark=benchmark,
         currency=currency,
+        warmup_days=warmup_days,
         name=name,
     )
 
     active_fx = _resolve_fx_ticker(cfg.currency, fx_ticker)
     active_cpi = cpi_ticker.strip().upper() if real else None
+    resolved_cash = resolve_cash_yield_spec(cfg.cash_yield, resolved_rf)
+    rate_tickers = _rate_tickers(resolved_rf, resolved_cash)
 
     frame = prices or _load_scenario_prices(
         cfg.tickers,
         cfg.benchmark,
         cfg.start,
         cfg.end,
+        warmup_days=cfg.warmup_days,
         proxies=cfg.proxies,
-        extra_tickers=_optional_tickers(active_fx, active_cpi),
+        extra_tickers=_optional_tickers(active_fx, active_cpi, *rate_tickers),
         provider=provider,
         csv_dir=csv_dir,
         offline=offline,
         refresh=refresh,
         cache_path=cache_path,
     )
+    start_index = _resolve_start_index(
+        frame,
+        cfg.start,
+        apply_start=(prices is None or start is not None),
+    )
 
     return simulate(
         cfg,
         frame,
+        start_index=start_index,
         rolling_years=rolling_years,
-        risk_free_rate=risk_free_rate,
+        risk_free_rate=resolved_rf,
         fx_ticker=active_fx,
         cpi_ticker=active_cpi,
     )
@@ -107,6 +131,8 @@ def compare(
     fractional: bool | None = None,
     fee_bps: float | None = None,
     slippage_bps: float | None = None,
+    execution: Execution | str | None = None,
+    cash_yield: float | str | None = None,
     contribution: Contribution | None = None,
     benchmark: str | None = None,
     currency: str | None = None,
@@ -114,7 +140,8 @@ def compare(
     fx_ticker: str | None = None,
     cpi_ticker: str = "FRED:CPIAUCSL",
     rolling_years: Sequence[int] = (),
-    risk_free_rate: float = 0.0,
+    risk_free_rate: float | str = 0.0,
+    warmup_days: int | None = None,
     provider: Provider | None = None,
     csv_dir: Path | None = None,
     offline: bool = False,
@@ -126,6 +153,7 @@ def compare(
     if not named_items:
         raise DoyajiError("EMPTY_SCENARIOS", "At least one strategy is required for comparison.")
 
+    resolved_rf = _normalize_rate_spec(risk_free_rate, allow_rf_alias=False)
     configs = [
         _resolve_config(
             item,
@@ -137,9 +165,12 @@ def compare(
             fractional=fractional,
             fee_bps=fee_bps,
             slippage_bps=slippage_bps,
+            execution=execution,
+            cash_yield=cash_yield,
             contribution=contribution,
             benchmark=benchmark,
             currency=currency,
+            warmup_days=warmup_days,
             name=label,
         )
         for label, item in named_items
@@ -149,31 +180,43 @@ def compare(
     all_proxies = _collect_proxies(configs)
     resolved_start = start or min(c.start for c in configs)
     resolved_end = end or max(c.end for c in configs)
+    max_warmup = max(c.warmup_days for c in configs)
     resolved_benchmark = benchmark or next((c.benchmark for c in configs if c.benchmark), None)
     resolved_currency = configs[0].currency
     active_fx = _resolve_fx_ticker(resolved_currency, fx_ticker)
     active_cpi = cpi_ticker.strip().upper() if real else None
+    rate_tickers = _rate_tickers(
+        resolved_rf,
+        *(resolve_cash_yield_spec(c.cash_yield, resolved_rf) for c in configs),
+    )
 
     frame = prices or _load_scenario_prices(
         all_tickers,
         resolved_benchmark,
         resolved_start,
         resolved_end,
+        warmup_days=max_warmup,
         proxies=all_proxies,
-        extra_tickers=_optional_tickers(active_fx, active_cpi),
+        extra_tickers=_optional_tickers(active_fx, active_cpi, *rate_tickers),
         provider=provider,
         csv_dir=csv_dir,
         offline=offline,
         refresh=refresh,
         cache_path=cache_path,
     )
+    start_index = _resolve_start_index(
+        frame,
+        resolved_start,
+        apply_start=(prices is None or start is not None),
+    )
 
     results = [
         simulate(
             cfg,
             frame,
+            start_index=start_index,
             rolling_years=rolling_years,
-            risk_free_rate=risk_free_rate,
+            risk_free_rate=resolved_rf,
             benchmark_override=resolved_benchmark,
             fx_ticker=active_fx,
             cpi_ticker=active_cpi,
@@ -181,13 +224,22 @@ def compare(
         for cfg in configs
     ]
 
-    asset_tickers = asset_only_tickers(frame.tickers, active_fx, active_cpi)
-    corr_matrix = asset_correlations(frame, asset_tickers)
+    active_frame = slice_frame(frame, start_index)
+    aux_rate_tickers = tuple(
+        t for t in rate_tickers if t not in all_tickers and t != resolved_benchmark
+    )
+    asset_tickers = asset_only_tickers(
+        active_frame.tickers,
+        active_fx,
+        active_cpi,
+        extra_excluded=aux_rate_tickers,
+    )
+    corr_matrix = asset_correlations(active_frame, asset_tickers)
 
     return Comparison(
-        start=frame.dates[0],
-        end=frame.dates[-1],
-        days=(frame.dates[-1] - frame.dates[0]).days,
+        start=active_frame.dates[0],
+        end=active_frame.dates[-1],
+        days=(active_frame.dates[-1] - active_frame.dates[0]).days,
         currency=resolved_currency,
         real=real,
         benchmark=resolved_benchmark,
@@ -212,6 +264,8 @@ def sweep(
     fractional: bool | None = None,
     fee_bps: float | None = None,
     slippage_bps: float | None = None,
+    execution: Execution | str | None = None,
+    cash_yield: float | str | None = None,
     contribution: Contribution | None = None,
     benchmark: str | None = None,
     currency: str | None = None,
@@ -219,7 +273,7 @@ def sweep(
     fx_ticker: str | None = None,
     cpi_ticker: str = "FRED:CPIAUCSL",
     rolling_years: Sequence[int] = (),
-    risk_free_rate: float = 0.0,
+    risk_free_rate: float | str = 0.0,
     provider: Provider | None = None,
     csv_dir: Path | None = None,
     offline: bool = False,
@@ -276,6 +330,8 @@ def sweep(
         fractional=fractional,
         fee_bps=fee_bps,
         slippage_bps=slippage_bps,
+        execution=execution,
+        cash_yield=cash_yield,
         contribution=contribution,
         benchmark=benchmark,
         currency=currency,
@@ -318,13 +374,27 @@ def _resolve_config(
     fractional: bool | None,
     fee_bps: float | None,
     slippage_bps: float | None,
+    execution: Execution | str | None,
+    cash_yield: float | str | None,
     contribution: Contribution | None,
     benchmark: str | None,
     currency: str | None,
+    warmup_days: int | None,
     name: str | None,
 ) -> RunConfig:
+    if warmup_days is not None and warmup_days < 0:
+        raise DoyajiError(
+            "INVALID_WARMUP",
+            f"warmup_days must be non-negative (got {warmup_days}).",
+        )
+
     today = datetime.date.today()
     default_start = datetime.date(today.year - 5, today.month, min(today.day, 28))
+
+    resolved_exec = _resolve_execution(execution)
+    resolved_cash_override = (
+        _normalize_rate_spec(cash_yield, allow_rf_alias=True) if cash_yield is not None else None
+    )
 
     if isinstance(raw, PortfolioSpec):
         spec = raw.validated()
@@ -334,6 +404,7 @@ def _resolve_config(
             drift_band=spec.drift_band,
             name=name or spec.name,
         )
+        spec_cash = _normalize_rate_spec(spec.cash_yield, allow_rf_alias=True)
         return RunConfig(
             name=name or spec.name,
             strategy=strategy,
@@ -350,11 +421,19 @@ def _resolve_config(
             contribution=contribution if contribution is not None else spec.contribution,
             benchmark=_norm_opt(benchmark) or spec.benchmark,
             currency=(currency or spec.currency).upper(),
+            execution=resolved_exec if resolved_exec is not None else spec.execution,
+            cash_yield=resolved_cash_override if resolved_cash_override is not None else spec_cash,
+            warmup_days=warmup_days if warmup_days is not None else 0,
         )
 
-    adapted = adapt(raw, name=name, tickers=tickers)
+    adapted = adapt(raw, name=name, tickers=tickers, warmup_days=warmup_days)
     declared = getattr(adapted, "tickers", ())
     resolved_name = name or getattr(adapted, "name", type(adapted).__name__)
+    resolved_warmup = (
+        warmup_days
+        if warmup_days is not None
+        else max(0, int(getattr(adapted, "warmup_days", 0) or 0))
+    )
 
     return RunConfig(
         name=str(resolved_name),
@@ -370,6 +449,9 @@ def _resolve_config(
         contribution=contribution,
         benchmark=_norm_opt(benchmark),
         currency=(currency or "USD").upper(),
+        execution=resolved_exec if resolved_exec is not None else Execution.CLOSE,
+        cash_yield=resolved_cash_override if resolved_cash_override is not None else 0.0,
+        warmup_days=resolved_warmup,
     )
 
 
@@ -379,6 +461,7 @@ def _load_scenario_prices(
     start: datetime.date,
     end: datetime.date,
     *,
+    warmup_days: int = 0,
     proxies: Mapping[str, Sequence[str]] | None,
     extra_tickers: Sequence[str],
     provider: Provider | None,
@@ -390,17 +473,108 @@ def _load_scenario_prices(
     needed = [*tickers, *extra_tickers]
     if benchmark:
         needed.append(benchmark)
-    return load(
-        needed,
-        start,
-        end,
-        proxies=proxies,
-        provider=provider,
-        csv_dir=csv_dir,
-        offline=offline,
-        refresh=refresh,
-        cache_path=cache_path,
-    )
+
+    fetch_start = _warmup_fetch_start(start, warmup_days)
+    try:
+        return load(
+            needed,
+            fetch_start,
+            end,
+            proxies=proxies,
+            provider=provider,
+            csv_dir=csv_dir,
+            offline=offline,
+            refresh=refresh,
+            cache_path=cache_path,
+        )
+    except DoyajiError as err:
+        if offline and err.code == "CACHE_MISS" and fetch_start < start:
+            return load(
+                needed,
+                start,
+                end,
+                proxies=proxies,
+                provider=provider,
+                csv_dir=csv_dir,
+                offline=offline,
+                refresh=refresh,
+                cache_path=cache_path,
+            )
+        raise
+
+
+def _normalize_rate_spec(
+    value: float | str,
+    *,
+    allow_rf_alias: bool,
+) -> float | str:
+    if isinstance(value, (int, float)):
+        rate = float(value)
+        if not math.isfinite(rate) or rate < -1.0:
+            raise DoyajiError(
+                "INVALID_RATE",
+                f"Rate must be finite and >= -1.0 (got {value}).",
+            )
+        return rate
+
+    cleaned = value.strip()
+    if not cleaned:
+        raise DoyajiError("INVALID_RATE", "Rate specification cannot be blank.")
+    if allow_rf_alias and cleaned.lower() == "rf":
+        return "rf"
+    if cleaned.endswith("%"):
+        try:
+            rate = float(cleaned[:-1].strip()) / 100.0
+        except ValueError as err:
+            raise DoyajiError("INVALID_RATE", f"Invalid percentage rate '{value}'.") from err
+        return _normalize_rate_spec(rate, allow_rf_alias=allow_rf_alias)
+    try:
+        return _normalize_rate_spec(float(cleaned), allow_rf_alias=allow_rf_alias)
+    except ValueError:
+        return cleaned.upper()
+
+
+def _rate_tickers(*specs: float | str) -> tuple[str, ...]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for spec in specs:
+        if isinstance(spec, str):
+            ticker = spec.strip().upper()
+            if ticker and ticker != "RF" and ticker not in seen:
+                seen.add(ticker)
+                ordered.append(ticker)
+    return tuple(ordered)
+
+
+def _resolve_execution(value: Execution | str | None) -> Execution | None:
+    if value is None:
+        return None
+    try:
+        return Execution(value)
+    except ValueError as err:
+        raise DoyajiError(
+            "INVALID_EXECUTION",
+            f"Invalid execution mode '{value}'.",
+            hint="Supported modes: close, next_close.",
+        ) from err
+
+
+def _warmup_fetch_start(start: datetime.date, warmup_days: int) -> datetime.date:
+    if warmup_days <= 0:
+        return start
+    calendar_days = math.ceil(warmup_days * 1.6) + 20
+    return start - datetime.timedelta(days=calendar_days)
+
+
+def _resolve_start_index(
+    frame: PriceFrame,
+    start: datetime.date,
+    *,
+    apply_start: bool,
+) -> int:
+    if not apply_start or not frame.dates:
+        return 0
+    return bisect_left(frame.dates, start)
 
 
 def _resolve_fx_ticker(currency: str, fx_ticker: str | None) -> str | None:

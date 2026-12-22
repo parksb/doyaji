@@ -149,14 +149,7 @@ class Account:
         on: date,
     ) -> list[Trade]:
         """Rebalance holdings toward target weights, selling overweight assets before buying."""
-        targets = {_normalize_ticker(k): float(v) for k, v in target_weights.items() if v > 0}
-        total_weight = sum(targets.values())
-        if total_weight > 1.0 + 1e-6:
-            raise DoyajiError(
-                "WEIGHTS_EXCEED_ONE",
-                f"Target weights sum to {total_weight:.4f}, exceeding 1.0.",
-            )
-
+        targets = _clean_target_weights(target_weights)
         total_equity = self.equity(prices)
         if total_equity <= _DUST:
             return []
@@ -166,22 +159,67 @@ class Account:
         executed.extend(self._execute_buys(targets, prices, total_equity, on=on))
         return executed
 
-    def scale_all(self, factor: float) -> None:
-        """Proportionally scale cash and all open positions by factor during sleeve rebalance."""
-        if factor < 0:
-            raise DoyajiError("INVALID_SCALE", f"Scale factor must be non-negative (got {factor}).")
-        self._cash *= factor
-        if factor <= _DUST:
-            self._positions.clear()
-            return
-        self._positions = {
-            ticker: Position(
-                ticker=pos.ticker,
-                shares=pos.shares * factor,
-                avg_cost=pos.avg_cost,
+    def invest_cash(
+        self,
+        target_weights: Mapping[str, float],
+        prices: Mapping[str, float],
+        *,
+        on: date,
+    ) -> list[Trade]:
+        """Invest available cash into underweight target assets without selling holdings."""
+        targets = _clean_target_weights(target_weights)
+        total_equity = self.equity(prices)
+        if total_equity <= _DUST or self._cash <= _DUST:
+            return []
+        return self._execute_buys(targets, prices, total_equity, on=on)
+
+    def raise_cash(
+        self,
+        amount: float,
+        prices: Mapping[str, float],
+        *,
+        on: date,
+        target_weights: Mapping[str, float] | None = None,
+    ) -> list[Trade]:
+        """Sell holdings as needed so cash reaches at least amount after fees and slippage."""
+        if amount <= _DUST or self._cash >= amount - _DUST or not self._positions:
+            return []
+
+        trades: list[Trade] = []
+        if target_weights:
+            trades.extend(self._sell_overweight_for_cash(amount, target_weights, prices, on=on))
+
+        if self._cash < amount - _DUST and self._positions:
+            trades.extend(self._sell_pro_rata_for_cash(amount - self._cash, prices, on=on))
+        return trades
+
+    def transfer_in(self, amount: float) -> None:
+        """Credit cash from an internal transfer without recording an external cashflow."""
+        if amount < 0:
+            raise DoyajiError(
+                "INVALID_CASHFLOW",
+                f"Transfer amount must be non-negative (got {amount}).",
             )
-            for ticker, pos in self._positions.items()
-        }
+        self._cash += float(amount)
+
+    def transfer_out(self, amount: float) -> float:
+        """Debit up to amount for an internal transfer without recording an external cashflow."""
+        if amount < 0:
+            raise DoyajiError(
+                "INVALID_CASHFLOW",
+                f"Transfer amount must be non-negative (got {amount}).",
+            )
+        actual = min(float(amount), self._cash)
+        self._cash = max(0.0, self._cash - actual)
+        return actual
+
+    def accrue_interest(self, rate: float) -> float:
+        """Apply a single-period return rate to uninvested cash without logging a cashflow."""
+        if self._cash <= _DUST or rate == 0.0 or not math.isfinite(rate):
+            return 0.0
+        interest = self._cash * float(rate)
+        self._cash = max(0.0, self._cash + interest)
+        return interest
 
     def equity(self, prices: Mapping[str, float]) -> float:
         """Compute total account equity (cash plus mark-to-market holdings)."""
@@ -276,6 +314,90 @@ class Account:
             if qty > _DUST:
                 trades.append(self.buy(ticker, price, qty, on=on))
         return trades
+
+    def _sell_overweight_for_cash(
+        self,
+        target_cash: float,
+        target_weights: Mapping[str, float],
+        prices: Mapping[str, float],
+        *,
+        on: date,
+    ) -> list[Trade]:
+        net_factor = (1.0 - self._slippage_rate) * (1.0 - self._fee_rate)
+        if net_factor <= _DUST:
+            return []
+
+        targets = _clean_target_weights(target_weights)
+        shortfall = target_cash - self._cash
+        gross_needed = shortfall / net_factor
+        post_equity = max(0.0, self.equity(prices) - target_cash)
+
+        excesses: list[tuple[str, float, float, float]] = []
+        for ticker, pos in list(self._positions.items()):
+            price = _require_price(ticker, prices)
+            excess = pos.shares * price - post_equity * targets.get(ticker, 0.0)
+            if excess > _DUST:
+                excesses.append((ticker, price, pos.shares, excess))
+
+        total_excess = sum(item[3] for item in excesses)
+        if total_excess <= _DUST:
+            return []
+
+        scale = min(1.0, gross_needed / total_excess)
+        trades: list[Trade] = []
+        for ticker, price, held_shares, excess in excesses:
+            raw_shares = min((excess * scale) / price, held_shares)
+            qty = (
+                raw_shares
+                if self._fractional
+                else min(held_shares, float(math.ceil(raw_shares - _DUST)))
+            )
+            if qty > _DUST:
+                trades.append(self.sell(ticker, price, qty, on=on))
+        return trades
+
+    def _sell_pro_rata_for_cash(
+        self,
+        shortfall: float,
+        prices: Mapping[str, float],
+        *,
+        on: date,
+    ) -> list[Trade]:
+        net_factor = (1.0 - self._slippage_rate) * (1.0 - self._fee_rate)
+        if net_factor <= _DUST or shortfall <= _DUST:
+            return []
+
+        holdings = [
+            (ticker, _require_price(ticker, prices), pos.shares)
+            for ticker, pos in list(self._positions.items())
+        ]
+        total_holdings = sum(price * shares for _, price, shares in holdings)
+        if total_holdings <= _DUST:
+            return []
+
+        fraction = min(1.0, (shortfall / net_factor) / total_holdings)
+        trades: list[Trade] = []
+        for ticker, price, held_shares in holdings:
+            raw_shares = min(held_shares * fraction, held_shares)
+            qty = (
+                raw_shares
+                if self._fractional
+                else min(held_shares, float(math.ceil(raw_shares - _DUST)))
+            )
+            if qty > _DUST:
+                trades.append(self.sell(ticker, price, qty, on=on))
+        return trades
+
+
+def _clean_target_weights(target_weights: Mapping[str, float]) -> dict[str, float]:
+    targets = {_normalize_ticker(k): float(v) for k, v in target_weights.items() if v > 0}
+    total_weight = sum(targets.values())
+    if total_weight > 1.0 + 1e-6:
+        raise DoyajiError(
+            "WEIGHTS_EXCEED_ONE",
+            f"Target weights sum to {total_weight:.4f}, exceeding 1.0.",
+        )
+    return targets
 
 
 def _normalize_ticker(ticker: str) -> str:

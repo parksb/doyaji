@@ -39,6 +39,11 @@ class Cadence(StrEnum):
     YEARLY = "yearly"
 
 
+class Execution(StrEnum):
+    CLOSE = "close"
+    NEXT_CLOSE = "next_close"
+
+
 class Contribution(msgspec.Struct, frozen=True):
     """Recurring cash contribution or withdrawal schedule."""
 
@@ -59,6 +64,8 @@ class PortfolioSpec(msgspec.Struct, frozen=True, kw_only=True):
     fractional: bool = True
     fee_bps: float = 0.0
     slippage_bps: float = 0.0
+    execution: Execution = Execution.CLOSE
+    cash_yield: float | str = 0.0
     contribution: Contribution | None = None
     benchmark: str | None = None
     currency: str = "USD"
@@ -150,6 +157,10 @@ class ExecutionStats(msgspec.Struct, frozen=True):
     fractional: bool
     rebalance: str | None = None
     drift_band: float | None = None
+    execution: str = "close"
+    warmup_days: int = 0
+    risk_free_rate: str | None = None
+    cash_yield: str | None = None
     target_weights: dict[str, float] = msgspec.field(default_factory=dict)
 
 

@@ -47,6 +47,9 @@ class StubContext:
         self.rebalance_calls.append(dict(target_weights))
         return self._account.rebalance(target_weights, self._prices, on=self._date)
 
+    def invest_cash(self, target_weights: Mapping[str, float]) -> list[Trade]:
+        return self._account.invest_cash(target_weights, self._prices, on=self._date)
+
 
 def test_period_changed_detects_month_quarter_year() -> None:
     assert period_changed(date(2024, 1, 31), date(2024, 2, 1), Rebalance.MONTHLY)
