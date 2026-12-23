@@ -24,6 +24,8 @@ VGIT = 0.40
 SortMetric = Literal["sharpe", "cagr", "twrr", "calmar", "mdd", "volatility"]
 RebalanceChoice = Literal["none", "monthly", "quarterly", "yearly"]
 ExecutionChoice = Literal["close", "next_close"]
+FrequencyChoice = Literal["auto", "daily", "weekly", "monthly", "quarterly", "yearly"]
+CalendarChoice = Literal["union", "intersection", "benchmark"]
 
 
 @dataclass(frozen=True)
@@ -42,9 +44,12 @@ class BacktestOptions:
     monthly_add: float | None = None
     benchmark: str | None = None
     currency: str | None = None
+    asset_currency: tuple[str, ...] = ()
     real: bool = False
     fx_ticker: str | None = None
     cpi_ticker: str = "FRED:CPIAUCSL"
+    frequency: FrequencyChoice = "auto"
+    calendar: CalendarChoice = "union"
     csv_dir: Path | None = None
     proxy: tuple[str, ...] = ()
     rolling: str | None = None
@@ -77,6 +82,7 @@ def exec_run(target: str, opts: ScenarioOptions) -> None:
     from doyaji.models import Rebalance
     from doyaji_cli.render import as_comparison, emit_json, emit_result
     from doyaji_cli.spec import (
+        parse_asset_currencies,
         parse_date,
         parse_include,
         parse_proxies,
@@ -88,6 +94,7 @@ def exec_run(target: str, opts: ScenarioOptions) -> None:
     rebal_enum = Rebalance(opts.rebalance) if opts.rebalance is not None else None
     extra_tickers = parse_tickers(opts.tickers)
     proxy_map = parse_proxies(opts.proxy)
+    asset_ccy_map = parse_asset_currencies(opts.asset_currency)
     label, scenario = parse_scenario(
         target,
         normalize=opts.normalize,
@@ -128,9 +135,12 @@ def exec_run(target: str, opts: ScenarioOptions) -> None:
         cash_yield=opts.cash_yield,
         benchmark=opts.benchmark,
         currency=opts.currency,
+        asset_currencies=asset_ccy_map or None,
         real=opts.real,
         fx_ticker=opts.fx_ticker,
         cpi_ticker=opts.cpi_ticker,
+        frequency=opts.frequency,
+        calendar=opts.calendar,
         csv_dir=opts.csv_dir,
         rolling_years=rolling_years,
         risk_free_rate=opts.rf if opts.rf is not None else 0.0,
@@ -160,6 +170,7 @@ def exec_compare(targets: tuple[str, ...], opts: ScenarioOptions) -> None:
     from doyaji.models import DoyajiError, Rebalance
     from doyaji_cli.render import emit_comparison, emit_json
     from doyaji_cli.spec import (
+        parse_asset_currencies,
         parse_date,
         parse_include,
         parse_proxies,
@@ -178,6 +189,7 @@ def exec_compare(targets: tuple[str, ...], opts: ScenarioOptions) -> None:
     rebal_enum = Rebalance(opts.rebalance) if opts.rebalance is not None else None
     extra_tickers = parse_tickers(opts.tickers)
     proxy_map = parse_proxies(opts.proxy)
+    asset_ccy_map = parse_asset_currencies(opts.asset_currency)
     scenarios = {}
     for raw in targets:
         label, scenario = parse_scenario(
@@ -222,9 +234,12 @@ def exec_compare(targets: tuple[str, ...], opts: ScenarioOptions) -> None:
         cash_yield=opts.cash_yield,
         benchmark=opts.benchmark,
         currency=opts.currency,
+        asset_currencies=asset_ccy_map or None,
         real=opts.real,
         fx_ticker=opts.fx_ticker,
         cpi_ticker=opts.cpi_ticker,
+        frequency=opts.frequency,
+        calendar=opts.calendar,
         csv_dir=opts.csv_dir,
         rolling_years=rolling_years,
         risk_free_rate=opts.rf if opts.rf is not None else 0.0,
@@ -262,6 +277,7 @@ def exec_sweep(
     from doyaji.models import Cadence, Contribution, DoyajiError, Rebalance
     from doyaji_cli.render import emit_comparison
     from doyaji_cli.spec import (
+        parse_asset_currencies,
         parse_date,
         parse_include,
         parse_proxies,
@@ -270,6 +286,7 @@ def exec_sweep(
     )
 
     ticker_list = parse_tickers(assets)
+    asset_ccy_map = parse_asset_currencies(opts.asset_currency)
     try:
         rebal_list = [
             Rebalance(part.strip().lower()) for part in rebalances.split(",") if part.strip()
@@ -306,9 +323,12 @@ def exec_sweep(
         contribution=contribution,
         benchmark=opts.benchmark,
         currency=opts.currency,
+        asset_currencies=asset_ccy_map or None,
         real=opts.real,
         fx_ticker=opts.fx_ticker,
         cpi_ticker=opts.cpi_ticker,
+        frequency=opts.frequency,
+        calendar=opts.calendar,
         csv_dir=opts.csv_dir,
         rolling_years=parse_rolling(opts.rolling),
         risk_free_rate=opts.rf if opts.rf is not None else 0.0,

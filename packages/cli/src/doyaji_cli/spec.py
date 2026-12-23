@@ -163,6 +163,35 @@ def parse_proxies(raw: Sequence[str] | None) -> dict[str, tuple[str, ...]]:
     return result
 
 
+def parse_asset_currencies(raw: Sequence[str] | None) -> dict[str, str]:
+    """Parse asset currency overrides like ['GOLD_KR=KRW', 'VWRA.L=USD'] into a map."""
+    if not raw:
+        return {}
+
+    result: dict[str, str] = {}
+    for entry in raw:
+        for chunk in entry.split(";"):
+            text = chunk.strip()
+            if not text:
+                continue
+            if "=" not in text:
+                raise DoyajiError(
+                    "INVALID_CURRENCY",
+                    f"Invalid asset currency specification '{text}'.",
+                    hint="Use TICKER=CURRENCY format, e.g. --asset-currency MY_GOLD=KRW.",
+                )
+            ticker_raw, ccy_raw = text.split("=", 1)
+            ticker = ticker_raw.strip().upper()
+            ccy = ccy_raw.strip().upper()
+            if not ticker or not ccy:
+                raise DoyajiError(
+                    "INVALID_CURRENCY",
+                    f"Asset currency specification '{text}' requires both ticker and currency.",
+                )
+            result[ticker] = ccy
+    return result
+
+
 def _split_label(raw: str) -> tuple[str | None, str]:
     text = raw.strip()
     if "=" not in text:

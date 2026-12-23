@@ -515,3 +515,110 @@ def test_cli_supports_execution_rf_cash_yield_and_warmup_flags(tmp_path: Path) -
     assert "Next Close" in html_doc
     assert "Cash 4.00%" in html_doc
     assert "Warmup 5d" in html_doc
+
+
+def test_cli_monthly_csv_offline_annualization_and_html_labels(tmp_path: Path) -> None:
+    csv_dir = tmp_path / "monthly"
+    csv_dir.mkdir()
+    dates = [date(2015 + i // 12, (i % 12) + 1, 28) for i in range(61)]
+    eq_lines = ["Date,Close"]
+    bd_lines = ["Date,Close"]
+    cpi_lines = ["observation_date,CPIAUCSL"]
+    rf_lines = ["observation_date,TB3MS"]
+    eq_val = 100.0
+    bd_val = 100.0
+    for i, d in enumerate(dates):
+        if i > 0:
+            eq_val *= 1.04 if i % 2 == 0 else 0.98
+            bd_val *= 1.005 if i % 2 == 0 else 1.002
+        eq_lines.append(f"{d.isoformat()},{eq_val:.4f}")
+        bd_lines.append(f"{d.isoformat()},{bd_val:.4f}")
+        cpi_lines.append(f"{d.replace(day=1).isoformat()},{200.0 + i * 0.5:.4f}")
+        rf_lines.append(f"{d.replace(day=1).isoformat()},2.5")
+
+    (csv_dir / "US_EQ.csv").write_text("\n".join(eq_lines) + "\n", encoding="utf-8")
+    (csv_dir / "US_BD.csv").write_text("\n".join(bd_lines) + "\n", encoding="utf-8")
+    (csv_dir / "FRED_CPIAUCSL.csv").write_text("\n".join(cpi_lines) + "\n", encoding="utf-8")
+    (csv_dir / "FRED_TB3MS.csv").write_text("\n".join(rf_lines) + "\n", encoding="utf-8")
+
+    report_path = tmp_path / "monthly.html"
+    res = _run_cli(
+        [
+            "run",
+            "US_EQ:60,US_BD:40",
+            "--csv-dir",
+            str(csv_dir),
+            "--start",
+            "2015-01-28",
+            "--end",
+            "2020-01-28",
+            "--rf",
+            "FRED:TB3MS",
+            "--real",
+            "--offline",
+            "--html",
+            str(report_path),
+            "--json",
+        ],
+        cache_dir=tmp_path,
+    )
+    assert res.returncode == 0, res.stderr
+    payload = json.loads(res.stdout)
+    assert payload["summary"]["bar_frequency"] == "monthly"
+    assert payload["summary"]["volatility"] < 0.15
+    assert not (tmp_path / "prices.db").exists()
+
+    html_doc = report_path.read_text(encoding="utf-8")
+    assert "Monthly VaR (95%)" in html_doc
+    assert "Asset Monthly Return Correlation Matrix" in html_doc
+    assert "Best Day" not in html_doc
+    assert "Win Days" not in html_doc
+
+
+def test_cli_multicurrency_asset_currency_and_calendar_flags(tmp_path: Path) -> None:
+    csv_dir = tmp_path / "mixed"
+    csv_dir.mkdir()
+    (csv_dir / "IVV.csv").write_text(
+        "Date,Close\n2024-01-02,100.0\n2024-01-03,105.0\n2024-01-04,110.0\n",
+        encoding="utf-8",
+    )
+    (csv_dir / "MY_KR.csv").write_text(
+        "Date,Close\n2024-01-02,10000.0\n2024-01-04,11000.0\n2024-01-05,11500.0\n",
+        encoding="utf-8",
+    )
+    (csv_dir / "KRW=X.csv").write_text(
+        "Date,Close\n2024-01-02,1300.0\n2024-01-03,1300.0\n2024-01-04,1430.0\n",
+        encoding="utf-8",
+    )
+
+    res = _run_cli(
+        [
+            "run",
+            "IVV:50,MY_KR:50",
+            "--csv-dir",
+            str(csv_dir),
+            "--start",
+            "2024-01-02",
+            "--end",
+            "2024-01-05",
+            "--currency",
+            "KRW",
+            "--asset-currency",
+            "MY_KR=KRW",
+            "--calendar",
+            "intersection",
+            "--capital",
+            "26000000",
+            "--offline",
+            "--json",
+        ],
+        cache_dir=tmp_path,
+    )
+    assert res.returncode == 0, res.stderr
+    payload = json.loads(res.stdout)
+    assert payload["currency"] == "KRW"
+    assert payload["initial_capital"] == 26_000_000.0
+    assert payload["start"] == "2024-01-02"
+    assert payload["end"] == "2024-01-04"
+    expected_twrr = 0.5 * (1.10 * 1.10 - 1.0) + 0.5 * (1.10 - 1.0)
+    assert abs(payload["summary"]["twrr"] - expected_twrr) < 1e-4

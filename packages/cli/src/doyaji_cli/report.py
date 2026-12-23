@@ -131,6 +131,8 @@ def _build_html_document(
     charts_html: str,
 ) -> str:
     unit = f"{comparison.currency} (Real)" if comparison.real else comparison.currency
+    bar_freq = _comparison_bar_frequency(comparison)
+    freq_note = f", {_bar_freq_adjective(bar_freq)}" if bar_freq != "daily" else ""
     bench_note = f", Benchmark: {comparison.benchmark}" if comparison.benchmark else ""
     rf_val = next(
         (
@@ -160,7 +162,7 @@ def _build_html_document(
         '<div class="title-row">'
         "<h1>Doyaji Backtest Tear-Sheet</h1>"
         f'<p class="meta">{comparison.start} to {comparison.end} '
-        f"({comparison.days:,} days, {html.escape(unit)}"
+        f"({comparison.days:,} days{html.escape(freq_note)}, {html.escape(unit)}"
         f"{html.escape(bench_note)}{html.escape(rf_note)})</p>"
         "</div>"
         f"{badges_html}"
@@ -1058,8 +1060,14 @@ def _build_correlation_heatmap(comparison: Comparison, go: Any) -> str:
             hovertemplate="%{y} vs %{x}: %{z:.3f}<extra></extra>",
         )
     )
+    bar_freq = _comparison_bar_frequency(comparison)
+    corr_title = (
+        f"Asset {_bar_freq_adjective(bar_freq)} Return Correlation Matrix"
+        if bar_freq in {"daily", "weekly", "monthly"}
+        else "Asset Return Correlation Matrix"
+    )
     layout = _base_layout(
-        "Asset Daily Return Correlation Matrix",
+        corr_title,
         height=max(290, 38 * len(tickers) + 100),
         bottom=40,
     )
@@ -1096,6 +1104,9 @@ def _build_sidebar_metrics_table(comparison: Comparison, colors: dict[str, str])
     results = comparison.results
     has_bench = any(r.summary.beta is not None for r in results)
     has_exec = any(r.execution is not None for r in results)
+    bar_freq = _comparison_bar_frequency(comparison)
+    freq_adj = _bar_freq_adjective(bar_freq)
+    period_rows = _period_win_best_rows(results, bar_freq)
 
     groups: list[list[tuple[str, list[str]]]] = [
         [
@@ -1132,25 +1143,14 @@ def _build_sidebar_metrics_table(comparison: Comparison, colors: dict[str, str])
             ("Volatility (ann.)", [_fmt_rate(r.summary.volatility) for r in results]),
         ],
         [
-            ("Daily VaR (95%)", [fmt_pct(r.summary.var_95) for r in results]),
-            ("Daily CVaR (95%)", [fmt_pct(r.summary.cvar_95) for r in results]),
+            (f"{freq_adj} VaR (95%)", [fmt_pct(r.summary.var_95) for r in results]),
+            (f"{freq_adj} CVaR (95%)", [fmt_pct(r.summary.cvar_95) for r in results]),
             ("Profit Factor", [fmt_num(r.summary.profit_factor) for r in results]),
             ("Payoff Ratio", [fmt_num(r.summary.payoff_ratio) for r in results]),
             ("Skew", [fmt_num(r.summary.skew) for r in results]),
             ("Kurtosis", [fmt_num(r.summary.kurtosis) for r in results]),
         ],
-        [
-            ("Time in Market", [_fmt_rate(r.summary.time_in_market) for r in results]),
-            ("Win Days", [_fmt_rate(r.summary.daily_win_rate) for r in results]),
-            ("Win Months", [_fmt_rate(r.summary.monthly_win_rate) for r in results]),
-            ("Win Years", [_fmt_rate(r.summary.yearly_win_rate) for r in results]),
-            ("Best Day", [fmt_pct(r.summary.best_day) for r in results]),
-            ("Worst Day", [fmt_pct(r.summary.worst_day) for r in results]),
-            ("Best Month", [fmt_pct(r.summary.best_month) for r in results]),
-            ("Worst Month", [fmt_pct(r.summary.worst_month) for r in results]),
-            ("Best Year", [fmt_pct(r.summary.best_year) for r in results]),
-            ("Worst Year", [fmt_pct(r.summary.worst_year) for r in results]),
-        ],
+        period_rows,
     ]
 
     if has_bench:
@@ -1513,6 +1513,83 @@ def _format_strategy_badges(comparison: Comparison, colors: dict[str, str]) -> s
         for r in comparison.results
     ]
     return f'<div class="badges">{"".join(items)}</div>'
+
+
+def _comparison_bar_frequency(comparison: Comparison) -> str:
+    return comparison.results[0].summary.bar_frequency if comparison.results else "daily"
+
+
+def _bar_freq_adjective(bar_freq: str) -> str:
+    labels = {
+        "daily": "Daily",
+        "weekly": "Weekly",
+        "monthly": "Monthly",
+        "quarterly": "Quarterly",
+        "yearly": "Yearly",
+    }
+    return labels.get(bar_freq, "Bar")
+
+
+def _period_win_best_rows(
+    results: Sequence[Result],
+    bar_freq: str,
+) -> list[tuple[str, list[str]]]:
+    rows: list[tuple[str, list[str]]] = [
+        ("Time in Market", [_fmt_rate(r.summary.time_in_market) for r in results]),
+    ]
+    if bar_freq == "daily":
+        rows.extend(
+            [
+                ("Win Days", [_fmt_rate(r.summary.daily_win_rate) for r in results]),
+                ("Win Months", [_fmt_rate(r.summary.monthly_win_rate) for r in results]),
+                ("Win Years", [_fmt_rate(r.summary.yearly_win_rate) for r in results]),
+                ("Best Day", [fmt_pct(r.summary.best_day) for r in results]),
+                ("Worst Day", [fmt_pct(r.summary.worst_day) for r in results]),
+                ("Best Month", [fmt_pct(r.summary.best_month) for r in results]),
+                ("Worst Month", [fmt_pct(r.summary.worst_month) for r in results]),
+                ("Best Year", [fmt_pct(r.summary.best_year) for r in results]),
+                ("Worst Year", [fmt_pct(r.summary.worst_year) for r in results]),
+            ]
+        )
+        return rows
+    if bar_freq == "monthly":
+        rows.extend(
+            [
+                ("Win Months", [_fmt_rate(r.summary.monthly_win_rate) for r in results]),
+                ("Win Years", [_fmt_rate(r.summary.yearly_win_rate) for r in results]),
+                ("Best Month", [fmt_pct(r.summary.best_month) for r in results]),
+                ("Worst Month", [fmt_pct(r.summary.worst_month) for r in results]),
+                ("Best Year", [fmt_pct(r.summary.best_year) for r in results]),
+                ("Worst Year", [fmt_pct(r.summary.worst_year) for r in results]),
+            ]
+        )
+        return rows
+    if bar_freq == "yearly":
+        rows.extend(
+            [
+                ("Win Years", [_fmt_rate(r.summary.yearly_win_rate) for r in results]),
+                ("Best Year", [fmt_pct(r.summary.best_year) for r in results]),
+                ("Worst Year", [fmt_pct(r.summary.worst_year) for r in results]),
+            ]
+        )
+        return rows
+
+    bar_plural = "Weeks" if bar_freq == "weekly" else "Bars"
+    bar_singular = "Week" if bar_freq == "weekly" else "Bar"
+    rows.extend(
+        [
+            (f"Win {bar_plural}", [_fmt_rate(r.summary.daily_win_rate) for r in results]),
+            ("Win Months", [_fmt_rate(r.summary.monthly_win_rate) for r in results]),
+            ("Win Years", [_fmt_rate(r.summary.yearly_win_rate) for r in results]),
+            (f"Best {bar_singular}", [fmt_pct(r.summary.best_day) for r in results]),
+            (f"Worst {bar_singular}", [fmt_pct(r.summary.worst_day) for r in results]),
+            ("Best Month", [fmt_pct(r.summary.best_month) for r in results]),
+            ("Worst Month", [fmt_pct(r.summary.worst_month) for r in results]),
+            ("Best Year", [fmt_pct(r.summary.best_year) for r in results]),
+            ("Worst Year", [fmt_pct(r.summary.worst_year) for r in results]),
+        ]
+    )
+    return rows
 
 
 def _fmt_rate(value: float | None) -> str:
