@@ -44,6 +44,15 @@ class Execution(StrEnum):
     NEXT_CLOSE = "next_close"
 
 
+class Frequency(StrEnum):
+    AUTO = "auto"
+    DAILY = "daily"
+    WEEKLY = "weekly"
+    MONTHLY = "monthly"
+    QUARTERLY = "quarterly"
+    YEARLY = "yearly"
+
+
 class Contribution(msgspec.Struct, frozen=True):
     """Recurring cash contribution or withdrawal schedule."""
 
@@ -174,6 +183,7 @@ class Summary(msgspec.Struct, frozen=True):
     volatility: float
     sharpe: float
     sortino: float
+    bar_frequency: str = "daily"
     calmar: float | None = None
     var_95: float = 0.0
     cvar_95: float = 0.0

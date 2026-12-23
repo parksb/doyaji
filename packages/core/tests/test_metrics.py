@@ -150,3 +150,64 @@ def test_time_in_market_respects_explicit_exposure() -> None:
 
     assert summary.time_in_market == pytest.approx(0.5)
     assert summary.daily_win_rate == pytest.approx(1.0)
+
+
+def test_monthly_frequency_annualizes_with_sqrt_12_and_matches_rf_series() -> None:
+    dates = tuple(date(2015 + i // 12, (i % 12) + 1, 28) for i in range(61))
+    rng = np.random.default_rng(7)
+    monthly_rets = rng.normal(0.008, 0.032, size=60)
+    bench_rets = rng.normal(0.007, 0.035, size=60)
+    equity = np.concatenate(([100.0], 100.0 * np.cumprod(1.0 + monthly_rets)))
+    bench = np.concatenate(([100.0], 100.0 * np.cumprod(1.0 + bench_rets)))
+
+    rf_annual = 0.03
+    rf_series = np.full(60, rf_annual / 12.0, dtype=np.float64)
+
+    summary_const = summarize(
+        dates,
+        equity,
+        100.0,
+        (),
+        benchmark_prices=bench,
+        risk_free_rate=rf_annual,
+    )
+    summary_series = summarize(
+        dates,
+        equity,
+        100.0,
+        (),
+        benchmark_prices=bench,
+        risk_free_series=rf_series,
+    )
+
+    expected_vol = float(np.std(monthly_rets, ddof=1) * np.sqrt(12.0))
+    expected_sharpe = float((np.mean(monthly_rets) * 12.0 - rf_annual) / expected_vol)
+    expected_te = float(np.std(monthly_rets - bench_rets, ddof=1) * np.sqrt(12.0))
+
+    assert summary_const.bar_frequency == "monthly"
+    assert summary_const.volatility == pytest.approx(expected_vol, rel=1e-6)
+    assert summary_const.sharpe == pytest.approx(expected_sharpe, rel=1e-6)
+    assert summary_series.sharpe == pytest.approx(summary_const.sharpe, rel=1e-6)
+    assert summary_series.sortino == pytest.approx(summary_const.sortino, rel=1e-6)
+    assert summary_const.tracking_error == pytest.approx(expected_te, rel=1e-6)
+    assert summary_series.alpha == pytest.approx(summary_const.alpha, rel=1e-6)
+
+
+def test_weekly_frequency_inference_and_explicit_override() -> None:
+    start = date(2020, 1, 3)
+    dates = tuple(start + timedelta(days=7 * i) for i in range(53))
+    rng = np.random.default_rng(11)
+    rets = rng.normal(0.002, 0.015, size=52)
+    equity = np.concatenate(([100.0], 100.0 * np.cumprod(1.0 + rets)))
+
+    auto_summary = summarize(dates, equity, 100.0, ())
+    assert auto_summary.bar_frequency == "weekly"
+    assert auto_summary.volatility == pytest.approx(
+        float(np.std(rets, ddof=1) * np.sqrt(52.0)), rel=1e-6
+    )
+
+    override_summary = summarize(dates, equity, 100.0, (), frequency="monthly")
+    assert override_summary.bar_frequency == "monthly"
+    assert override_summary.volatility == pytest.approx(
+        float(np.std(rets, ddof=1) * np.sqrt(12.0)), rel=1e-6
+    )

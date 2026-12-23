@@ -9,9 +9,67 @@ import numpy as np
 import pyxirr
 from numpy.typing import NDArray
 
-from doyaji.models import Cashflow, Drawdown, PriceFrame, RollingStats, Summary
+from doyaji.models import (
+    Cashflow,
+    DoyajiError,
+    Drawdown,
+    Frequency,
+    PriceFrame,
+    RollingStats,
+    Summary,
+)
 
-_TRADING_DAYS_PER_YEAR = 252.0
+_FREQUENCY_PERIODS: dict[str, float] = {
+    "daily": 252.0,
+    "weekly": 52.0,
+    "monthly": 12.0,
+    "quarterly": 4.0,
+    "yearly": 1.0,
+}
+
+
+def infer_bar_frequency(dates: Sequence[datetime.date]) -> tuple[str, float]:
+    """Infer bar frequency label and annualization factor from observation dates."""
+    if len(dates) < 2:
+        return "daily", 252.0
+
+    gaps = np.array(
+        [(dates[i] - dates[i - 1]).days for i in range(1, len(dates))],
+        dtype=np.float64,
+    )
+    median_gap = float(np.median(gaps))
+    if median_gap <= 4.0:
+        return "daily", 252.0
+    if 5.0 <= median_gap <= 10.0:
+        return "weekly", 52.0
+    if 20.0 <= median_gap <= 40.0:
+        return "monthly", 12.0
+    if 75.0 <= median_gap <= 105.0:
+        return "quarterly", 4.0
+    if 330.0 <= median_gap <= 400.0:
+        return "yearly", 1.0
+
+    total_years = (dates[-1] - dates[0]).days / 365.25
+    ppy = (len(dates) - 1) / total_years if total_years > 0 else 252.0
+    return "custom", float(ppy)
+
+
+def resolve_frequency(
+    dates: Sequence[datetime.date],
+    frequency: Frequency | str = Frequency.AUTO,
+) -> tuple[str, float]:
+    """Resolve an explicit or automatic bar frequency into (label, periods_per_year)."""
+    try:
+        freq = Frequency(frequency)
+    except ValueError as err:
+        raise DoyajiError(
+            "INVALID_FREQUENCY",
+            f"Invalid frequency '{frequency}'.",
+            hint="Supported values: auto, daily, weekly, monthly, quarterly, yearly.",
+        ) from err
+    if freq is Frequency.AUTO:
+        return infer_bar_frequency(dates)
+    return freq.value, _FREQUENCY_PERIODS[freq.value]
 
 
 def compute_nav(
@@ -57,7 +115,7 @@ def asset_correlations(
     if len(valid) < 2 or len(frame) < 3:
         return {}
 
-    returns = np.column_stack([_daily_returns(frame.series(t)) for t in valid])
+    returns = np.column_stack([_period_returns(frame.series(t)) for t in valid])
     with np.errstate(invalid="ignore", divide="ignore"):
         corr_matrix = np.corrcoef(returns, rowvar=False)
     result: dict[str, dict[str, float]] = {}
@@ -83,10 +141,19 @@ def summarize(
     risk_free_series: NDArray[np.float64] | None = None,
     rolling_years: Sequence[int] = (),
     time_in_market: float | None = None,
+    frequency: Frequency | str = Frequency.AUTO,
+    periods_per_year: float | None = None,
 ) -> Summary:
     """Compute full return, risk, drawdown, tail, monthly, benchmark, and rolling metrics."""
     active_nav = compute_nav(dates, equity, cashflows) if nav is None else nav
     total_days = (dates[-1] - dates[0]).days
+    bar_freq, inferred_ppy = resolve_frequency(dates, frequency)
+    ppy = float(periods_per_year) if periods_per_year is not None else inferred_ppy
+    if ppy <= 0.0:
+        raise DoyajiError(
+            "INVALID_FREQUENCY",
+            f"periods_per_year must be positive (got {ppy}).",
+        )
 
     twrr = float(active_nav[-1] / active_nav[0] - 1.0) if active_nav[0] > 0 else 0.0
     total_return = _total_return(initial_capital, equity[-1], cashflows)
@@ -99,24 +166,36 @@ def summarize(
     mdd = top_dds[0] if top_dds else Drawdown(depth=0.0, peak=dates[0], trough=dates[0])
     avg_dd, avg_dd_days, longest_dd_days = _drawdown_stats(episodes, dates[-1])
 
-    daily_returns = _daily_returns(active_nav)
+    bar_returns = _period_returns(active_nav)
     rf_series = (
         risk_free_series
-        if risk_free_series is not None and len(risk_free_series) == len(daily_returns)
+        if risk_free_series is not None and len(risk_free_series) == len(bar_returns)
         else None
     )
-    volatility = _annualized_volatility(daily_returns)
-    sharpe = _sharpe_ratio(daily_returns, volatility, risk_free_rate, rf_series=rf_series)
-    sortino = _sortino_ratio(daily_returns, risk_free_rate, rf_series=rf_series)
+    volatility = _annualized_volatility(bar_returns, periods_per_year=ppy)
+    sharpe = _sharpe_ratio(
+        bar_returns,
+        volatility,
+        risk_free_rate,
+        periods_per_year=ppy,
+        rf_series=rf_series,
+    )
+    sortino = _sortino_ratio(
+        bar_returns,
+        risk_free_rate,
+        periods_per_year=ppy,
+        rf_series=rf_series,
+    )
     calmar = (cagr / abs(mdd.depth)) if mdd.depth < 0 else None
-    var_95, cvar_95 = _tail_risk(daily_returns)
-    profit_factor, payoff_ratio = _gain_loss_ratios(daily_returns)
-    skew, kurtosis = _return_moments(daily_returns)
+    var_95, cvar_95 = _tail_risk(bar_returns)
+    profit_factor, payoff_ratio = _gain_loss_ratios(bar_returns)
+    skew, kurtosis = _return_moments(bar_returns)
 
     beta, correlation, alpha, tracking_error, info_ratio = _benchmark_stats(
-        daily_returns,
+        bar_returns,
         benchmark_prices,
         risk_free_rate=risk_free_rate,
+        periods_per_year=ppy,
         rf_series=rf_series,
     )
     yearly = _yearly_twrr(dates, active_nav)
@@ -126,8 +205,8 @@ def summarize(
 
     month_vals = list(monthly.values())
     year_vals = list(yearly.values())
-    active_days = daily_returns[daily_returns != 0.0]
-    daily_win_rate = float(np.mean(active_days > 0.0)) if len(active_days) > 0 else 0.0
+    active_bars = bar_returns[bar_returns != 0.0]
+    daily_win_rate = float(np.mean(active_bars > 0.0)) if len(active_bars) > 0 else 0.0
     monthly_win_rate = (
         sum(1 for v in month_vals if v > 0.0) / len(month_vals) if month_vals else 0.0
     )
@@ -135,7 +214,7 @@ def summarize(
     exposure = (
         float(time_in_market)
         if time_in_market is not None
-        else (float(np.mean(daily_returns != 0.0)) if len(daily_returns) > 0 else 0.0)
+        else (float(np.mean(bar_returns != 0.0)) if len(bar_returns) > 0 else 0.0)
     )
 
     return Summary(
@@ -148,6 +227,7 @@ def summarize(
         volatility=volatility,
         sharpe=sharpe,
         sortino=sortino,
+        bar_frequency=bar_freq,
         calmar=calmar,
         var_95=var_95,
         cvar_95=cvar_95,
@@ -155,8 +235,8 @@ def summarize(
         daily_win_rate=daily_win_rate,
         monthly_win_rate=monthly_win_rate,
         yearly_win_rate=yearly_win_rate,
-        best_day=float(np.max(daily_returns)) if len(daily_returns) > 0 else None,
-        worst_day=float(np.min(daily_returns)) if len(daily_returns) > 0 else None,
+        best_day=float(np.max(bar_returns)) if len(bar_returns) > 0 else None,
+        worst_day=float(np.min(bar_returns)) if len(bar_returns) > 0 else None,
         best_month=max(month_vals) if month_vals else None,
         worst_month=min(month_vals) if month_vals else None,
         best_year=max(year_vals) if year_vals else None,
@@ -323,17 +403,21 @@ def _build_drawdown(
     )
 
 
-def _daily_returns(series: NDArray[np.float64]) -> NDArray[np.float64]:
+def _period_returns(series: NDArray[np.float64]) -> NDArray[np.float64]:
     if len(series) < 2:
         return np.empty(0, dtype=np.float64)
     prev = series[:-1]
     return np.where(prev > 0, series[1:] / prev - 1.0, 0.0)
 
 
-def _annualized_volatility(returns: NDArray[np.float64]) -> float:
+def _annualized_volatility(
+    returns: NDArray[np.float64],
+    *,
+    periods_per_year: float = 252.0,
+) -> float:
     if len(returns) < 2:
         return 0.0
-    return float(np.std(returns, ddof=1) * math.sqrt(_TRADING_DAYS_PER_YEAR))
+    return float(np.std(returns, ddof=1) * math.sqrt(periods_per_year))
 
 
 def _sharpe_ratio(
@@ -341,19 +425,20 @@ def _sharpe_ratio(
     volatility: float,
     risk_free_rate: float,
     *,
+    periods_per_year: float = 252.0,
     rf_series: NDArray[np.float64] | None = None,
 ) -> float:
     if len(returns) < 2:
         return 0.0
     if rf_series is not None:
         excess = returns - rf_series
-        excess_vol = float(np.std(excess, ddof=1) * math.sqrt(_TRADING_DAYS_PER_YEAR))
+        excess_vol = float(np.std(excess, ddof=1) * math.sqrt(periods_per_year))
         if excess_vol <= 0:
             return 0.0
-        return float((np.mean(excess) * _TRADING_DAYS_PER_YEAR) / excess_vol)
+        return float((np.mean(excess) * periods_per_year) / excess_vol)
     if volatility <= 0:
         return 0.0
-    ann_mean = float(np.mean(returns) * _TRADING_DAYS_PER_YEAR)
+    ann_mean = float(np.mean(returns) * periods_per_year)
     return float((ann_mean - risk_free_rate) / volatility)
 
 
@@ -361,17 +446,18 @@ def _sortino_ratio(
     returns: NDArray[np.float64],
     risk_free_rate: float,
     *,
+    periods_per_year: float = 252.0,
     rf_series: NDArray[np.float64] | None = None,
 ) -> float:
     if len(returns) < 2:
         return 0.0
-    daily_rf = rf_series if rf_series is not None else risk_free_rate / _TRADING_DAYS_PER_YEAR
-    excess = returns - daily_rf
+    period_rf = rf_series if rf_series is not None else risk_free_rate / periods_per_year
+    excess = returns - period_rf
     downside = np.minimum(excess, 0.0)
-    downside_dev = float(math.sqrt(float(np.mean(downside * downside)) * _TRADING_DAYS_PER_YEAR))
+    downside_dev = float(math.sqrt(float(np.mean(downside * downside)) * periods_per_year))
     if downside_dev <= 0:
         return 0.0
-    ann_excess = float(np.mean(excess) * _TRADING_DAYS_PER_YEAR)
+    ann_excess = float(np.mean(excess) * periods_per_year)
     return float(ann_excess / downside_dev)
 
 
@@ -420,12 +506,13 @@ def _benchmark_stats(
     benchmark_prices: NDArray[np.float64] | None,
     *,
     risk_free_rate: float,
+    periods_per_year: float = 252.0,
     rf_series: NDArray[np.float64] | None = None,
 ) -> tuple[float | None, float | None, float | None, float | None, float | None]:
     if benchmark_prices is None or len(portfolio_returns) < 2:
         return None, None, None, None, None
 
-    bench_returns = _daily_returns(benchmark_prices)
+    bench_returns = _period_returns(benchmark_prices)
     if len(bench_returns) != len(portfolio_returns):
         return None, None, None, None, None
 
@@ -439,17 +526,15 @@ def _benchmark_stats(
     beta = cov / bench_var
     corr = cov / (port_std * bench_std)
 
-    ann_port = float(np.mean(portfolio_returns) * _TRADING_DAYS_PER_YEAR)
-    ann_bench = float(np.mean(bench_returns) * _TRADING_DAYS_PER_YEAR)
+    ann_port = float(np.mean(portfolio_returns) * periods_per_year)
+    ann_bench = float(np.mean(bench_returns) * periods_per_year)
     ann_rf = (
-        float(np.mean(rf_series) * _TRADING_DAYS_PER_YEAR)
-        if rf_series is not None
-        else risk_free_rate
+        float(np.mean(rf_series) * periods_per_year) if rf_series is not None else risk_free_rate
     )
     alpha = (ann_port - ann_rf) - beta * (ann_bench - ann_rf)
 
     active = portfolio_returns - bench_returns
-    te = float(np.std(active, ddof=1) * math.sqrt(_TRADING_DAYS_PER_YEAR))
+    te = float(np.std(active, ddof=1) * math.sqrt(periods_per_year))
     info_ratio = float((ann_port - ann_bench) / te) if te > 0 else None
 
     return float(beta), float(corr), float(alpha), float(te), info_ratio
