@@ -32,7 +32,8 @@ class CsvProvider:
         path = self._resolve_file(ticker)
         if path is None:
             return {}
-        return _parse_csv_text(path.read_text(encoding="utf-8"), start, end)
+        allow_zero = ticker.startswith("FRED:") or ticker.startswith("^")
+        return _parse_csv_text(path.read_text(encoding="utf-8"), start, end, allow_zero=allow_zero)
 
     def _resolve_file(self, ticker: str) -> Path | None:
         if not self._directory.is_dir():
@@ -116,6 +117,10 @@ class RouterProvider:
         self._fred = FredProvider()
         self._fdr = FdrProvider()
         self._yahoo = YahooProvider()
+
+    def is_local(self, ticker: str) -> bool:
+        """Return True if ticker resolves to a local CSV file."""
+        return self._csv is not None and self._csv.has_ticker(ticker)
 
     def fetch(self, ticker: str, start: date, end: date) -> Mapping[date, float]:
         if self._csv is not None and self._csv.has_ticker(ticker):

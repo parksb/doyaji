@@ -53,6 +53,12 @@ class Frequency(StrEnum):
     YEARLY = "yearly"
 
 
+class Calendar(StrEnum):
+    UNION = "union"
+    INTERSECTION = "intersection"
+    BENCHMARK = "benchmark"
+
+
 class Contribution(msgspec.Struct, frozen=True):
     """Recurring cash contribution or withdrawal schedule."""
 
@@ -114,12 +120,14 @@ class Cashflow(msgspec.Struct, frozen=True):
 
 @dataclass(frozen=True, slots=True)
 class PriceFrame:
-    """Aligned daily price matrix backed by contiguous NumPy arrays."""
+    """Aligned price matrix backed by contiguous NumPy arrays."""
 
     dates: tuple[date, ...]
     tickers: tuple[str, ...]
     prices: NDArray[np.float64]
     provenance: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    currency: str | None = None
+    warnings: tuple[str, ...] = ()
 
     def index_of(self, ticker: str) -> int:
         try:
