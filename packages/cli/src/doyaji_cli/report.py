@@ -74,6 +74,10 @@ p.meta{color:#6b7280;margin:4px 0 0;font-size:.86rem;}
 .chart-summary table{font-size:.73rem;}
 .chart-summary th{background:#fafbfc;color:#64748b;padding:4px 6px;font-weight:600;}
 .chart-summary td{padding:3.5px 6px;}
+.chart-summary tr.strat-row{cursor:pointer;user-select:none;transition:opacity .12s ease;}
+.chart-summary tr.strat-row:hover td{background:#f1f5f9;}
+.chart-summary tr.strat-row.off{opacity:.38;}
+.chart-summary tr.strat-row.off .kv-name{text-decoration:line-through;color:#6b7280;}
 .chart-toolbar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;
   justify-content:flex-start;padding:0 2px;}
 .ctrl-group{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:#6b7280;}
@@ -234,15 +238,12 @@ def _build_charts_stack_html(
     returns_html, returns_trades = _build_returns_chart_html(comparison, colors, go)
     vm_html, vm_trades = _build_vol_matched_chart_html(comparison, colors, go)
     dd_html, dd_trades = _build_drawdown_chart_html(comparison, colors, go)
+    yearly_html = _build_yearly_chart_html(comparison, colors, go)
+    rolling_html = _build_rolling_cagr_chart_html(comparison, colors, go)
+    risk_html = _build_risk_return_chart_html(comparison, colors, go)
+    dist_html = _build_monthly_dist_chart_html(comparison, colors, go)
 
-    trade_targets: list[tuple[str, list[int]]] = []
-    if returns_trades:
-        trade_targets.append(("doyaji-returns-chart", returns_trades))
-    if vm_trades:
-        trade_targets.append(("doyaji-vol-matched-chart", vm_trades))
-    if dd_trades:
-        trade_targets.append(("doyaji-drawdown-chart", dd_trades))
-
+    has_trades = bool(returns_trades or vm_trades or dd_trades)
     scale_targets: list[tuple[str, str, str]] = [
         (
             "doyaji-returns-chart",
@@ -259,34 +260,51 @@ def _build_charts_stack_html(
             )
         )
 
-    toolbar_html = _chart_toolbar_html(scale_targets, trade_targets)
+    sync_ids = ["doyaji-returns-chart"]
+    if vm_html:
+        sync_ids.append("doyaji-vol-matched-chart")
+    sync_ids.append("doyaji-drawdown-chart")
+    if rolling_html:
+        sync_ids.append("doyaji-rolling-chart")
+
+    chart_ids = ["doyaji-returns-chart"]
+    if vm_html:
+        chart_ids.append("doyaji-vol-matched-chart")
+    chart_ids.append("doyaji-drawdown-chart")
+    if yearly_html:
+        chart_ids.append("doyaji-yearly-chart")
+    if rolling_html:
+        chart_ids.append("doyaji-rolling-chart")
+    if risk_html:
+        chart_ids.append("doyaji-risk-return-chart")
+    if dist_html:
+        chart_ids.append("doyaji-monthly-dist-chart")
+
+    toolbar_html = _chart_toolbar_html(has_trades=has_trades)
+    script_html = _chart_script_html(scale_targets, chart_ids, sync_ids)
+
     parts = [
         toolbar_html,
         _wrap_chart(returns_html),
         _wrap_chart(vm_html),
         _wrap_chart(dd_html),
-        _wrap_chart(_build_yearly_chart_html(comparison, colors, go)),
-        _wrap_chart(_build_rolling_cagr_chart_html(comparison, colors, go)),
-        _wrap_chart(_build_risk_return_chart_html(comparison, colors, go)),
-        _wrap_chart(_build_monthly_dist_chart_html(comparison, colors, go)),
+        _wrap_chart(yearly_html),
+        _wrap_chart(rolling_html),
+        _wrap_chart(risk_html),
+        _wrap_chart(dist_html),
     ]
-    parts.extend(_wrap_chart(block) for block in _build_monthly_heatmaps(comparison, go))
+    parts.extend(
+        _wrap_chart(block, strategy_idx=idx)
+        for idx, block in _build_monthly_heatmaps(comparison, go)
+    )
     corr_block = _build_correlation_heatmap(comparison, go)
     if corr_block:
         parts.append(_wrap_chart(corr_block))
+    parts.append(script_html)
     return "".join(part for part in parts if part)
 
 
-def _chart_toolbar_html(
-    scale_targets: Sequence[tuple[str, str, str]],
-    trade_targets: Sequence[tuple[str, list[int]]],
-) -> str:
-    scale_js = ",".join(
-        f"{{id:'{cid}',lin:'<b>{lin}</b>',log:'<b>{log}</b>'}}" for cid, lin, log in scale_targets
-    )
-    trade_js = ",".join(
-        f"{{id:'{cid}',idx:[{','.join(str(i) for i in idxs)}]}}" for cid, idxs in trade_targets
-    )
+def _chart_toolbar_html(*, has_trades: bool) -> str:
     trades_group = (
         '<div class="ctrl-group">'
         "<span>Markers</span>"
@@ -295,7 +313,7 @@ def _chart_toolbar_html(
         "Trades: Off</button>"
         '<button type="button" onclick="doyajiTrades(this,true)">Trades: On</button>'
         "</div></div>"
-        if trade_targets
+        if has_trades
         else ""
     )
     return (
@@ -309,13 +327,39 @@ def _chart_toolbar_html(
         "</div></div>"
         f"{trades_group}"
         "</div>"
+    )
+
+
+def _chart_script_html(
+    scale_targets: Sequence[tuple[str, str, str]],
+    chart_ids: Sequence[str],
+    sync_ids: Sequence[str],
+) -> str:
+    scale_js = ",".join(
+        f"{{id:'{cid}',lin:'<b>{lin}</b>',log:'<b>{log}</b>'}}" for cid, lin, log in scale_targets
+    )
+    charts_js = ",".join(f"'{cid}'" for cid in chart_ids)
+    sync_js = ",".join(f"'{cid}'" for cid in sync_ids)
+    return (
         "<script>"
         f"var _doyajiScaleTargets=[{scale_js}];"
-        f"var _doyajiTradeTargets=[{trade_js}];"
-        "var _doyajiPctCache={},_doyajiScaleMode='linear';"
+        f"var _doyajiChartIds=[{charts_js}];"
+        f"var _doyajiSyncIds=[{sync_js}];"
+        "var _doyajiPctCache={},_doyajiScaleMode='linear',"
+        "_doyajiShowTrades=false,_doyajiHidden={};"
         "function _doyajiActive(btn){"
         "btn.parentElement.querySelectorAll('button').forEach(b=>b.classList.remove('active'));"
         "btn.classList.add('active');}"
+        "function _doyajiApplyVisibility(gd){"
+        "if(!gd||!gd.data)return;"
+        "var idxs=[],vis=[],leg=[];"
+        "gd.data.forEach(function(tr,i){"
+        "if(!tr.meta||tr.meta.s===undefined)return;"
+        "var on=!_doyajiHidden[tr.meta.s];"
+        "var show=tr.meta.t?(on&&_doyajiShowTrades):on;"
+        "idxs.push(i);vis.push(show?true:false);leg.push(tr.meta.t?show:false);"
+        "});"
+        "if(idxs.length)Plotly.restyle(gd,{visible:vis,showlegend:leg},idxs);}"
         "function doyajiScale(btn,mode){_doyajiActive(btn);"
         "if(mode===_doyajiScaleMode)return;"
         "var isLog=mode==='log';"
@@ -332,9 +376,68 @@ def _chart_toolbar_html(
         "'title.text':isLog?cfg.log:cfg.lin,'shapes[0].y0':isLog?1:0,'shapes[0].y1':isLog?1:0});"
         "});_doyajiScaleMode=mode;}"
         "function doyajiTrades(btn,show){_doyajiActive(btn);"
-        "_doyajiTradeTargets.forEach(function(cfg){"
-        "var gd=document.getElementById(cfg.id);if(!gd)return;"
-        "Plotly.restyle(gd,{visible:show,showlegend:show},cfg.idx);});}"
+        "_doyajiShowTrades=show;"
+        "_doyajiChartIds.forEach(function(id){"
+        "_doyajiApplyVisibility(document.getElementById(id));});}"
+        "function doyajiToggleStrategy(idx){"
+        "var nextHidden=!_doyajiHidden[idx];"
+        "_doyajiHidden[idx]=nextHidden;"
+        "document.querySelectorAll('[data-strategy-row=\"'+idx+'\"]').forEach(function(row){"
+        "row.classList.toggle('off',nextHidden);"
+        "row.setAttribute('aria-pressed',nextHidden?'false':'true');});"
+        "_doyajiChartIds.forEach(function(id){"
+        "_doyajiApplyVisibility(document.getElementById(id));});"
+        "document.querySelectorAll('[data-strategy-idx=\"'+idx+'\"]').forEach(function(el){"
+        "el.style.display=nextHidden?'none':'';});}"
+        "function _doyajiEnsureLine(gd){"
+        "var svgs=gd.querySelectorAll('svg.main-svg');"
+        "if(!svgs.length)return null;"
+        "var svg=svgs[svgs.length-1];"
+        "var line=svg.querySelector('line.doyaji-sync-line');"
+        "if(!line){"
+        "line=document.createElementNS('http://www.w3.org/2000/svg','line');"
+        "line.setAttribute('class','doyaji-sync-line');"
+        "line.setAttribute('stroke','#64748b');"
+        "line.setAttribute('stroke-width','1');"
+        "line.setAttribute('stroke-dasharray','4,3');"
+        "line.setAttribute('pointer-events','none');"
+        "line.style.display='none';"
+        "svg.appendChild(line);}"
+        "return line;}"
+        "function _doyajiHideSyncLines(){"
+        "_doyajiSyncIds.forEach(function(id){"
+        "var gd=document.getElementById(id);if(!gd)return;"
+        "gd.querySelectorAll('line.doyaji-sync-line').forEach(function(l){l.style.display='none';});"
+        "});}"
+        "function _doyajiShowSyncLines(srcId,xVal){"
+        "_doyajiSyncIds.forEach(function(id){"
+        "var gd=document.getElementById(id);if(!gd||!gd._fullLayout)return;"
+        "var line=_doyajiEnsureLine(gd);if(!line)return;"
+        "if(id===srcId){line.style.display='none';return;}"
+        "var xa=gd._fullLayout.xaxis,ya=gd._fullLayout.yaxis;"
+        "if(!xa||!ya||typeof xa.d2p!=='function'){line.style.display='none';return;}"
+        "var px=xa.d2p(xVal);"
+        "if(!isFinite(px)||px<0||px>xa._length){line.style.display='none';return;}"
+        "var xPos=xa._offset+px;"
+        "line.setAttribute('x1',xPos);line.setAttribute('x2',xPos);"
+        "line.setAttribute('y1',ya._offset);line.setAttribute('y2',ya._offset+ya._length);"
+        "line.style.display='';});}"
+        "(function _doyajiInitSync(tries){"
+        "var ready=true;"
+        "_doyajiSyncIds.forEach(function(id){"
+        "var gd=document.getElementById(id);"
+        "if(!gd||typeof gd.on!=='function'){ready=false;return;}"
+        "if(gd._doyajiSyncBound)return;"
+        "gd._doyajiSyncBound=true;"
+        "gd.on('plotly_hover',function(ev){"
+        "if(!ev||!ev.points||!ev.points.length)return;"
+        "_doyajiShowSyncLines(id,ev.points[0].x);});"
+        "gd.on('plotly_unhover',_doyajiHideSyncLines);"
+        "gd.on('plotly_relayout',_doyajiHideSyncLines);"
+        "gd.addEventListener('mouseleave',_doyajiHideSyncLines);"
+        "});"
+        "if(!ready&&tries<40)setTimeout(function(){_doyajiInitSync(tries+1);},100);"
+        "})(0);"
         "</script>"
     )
 
@@ -345,7 +448,7 @@ def _build_returns_chart_html(
     go: Any,
 ) -> tuple[str, list[int]]:
     fig = go.Figure()
-    for res in comparison.results:
+    for idx, res in enumerate(comparison.results):
         color = colors[res.name]
         fig.add_trace(
             go.Scatter(
@@ -353,6 +456,7 @@ def _build_returns_chart_html(
                 y=[(p.nav / 1000.0 - 1.0) * 100.0 for p in res.series],
                 mode="lines",
                 name=res.name,
+                meta={"s": idx, "t": 0},
                 showlegend=False,
                 line={"color": color, "width": 1.8},
                 hovertemplate="%{y:+.2f}%<extra>" + html.escape(res.name) + "</extra>",
@@ -392,6 +496,7 @@ def _build_returns_chart_html(
             )
             for r in comparison.results
         ],
+        strategy_indices=range(len(comparison.results)),
     )
     return chart_html + summary_html, trade_indices
 
@@ -407,7 +512,7 @@ def _build_vol_matched_chart_html(
 
     vm_series: dict[str, list[float]] = {}
     fig = go.Figure()
-    for res in comparison.results:
+    for idx, res in enumerate(comparison.results):
         color = colors[res.name]
         ys = _vol_matched_returns_pct(res, target_vol)
         vm_series[res.name] = ys
@@ -417,6 +522,7 @@ def _build_vol_matched_chart_html(
                 y=ys,
                 mode="lines",
                 name=res.name,
+                meta={"s": idx, "t": 0},
                 showlegend=False,
                 line={"color": color, "width": 1.8},
                 hovertemplate="%{y:+.2f}%<extra>" + html.escape(res.name) + "</extra>",
@@ -452,6 +558,7 @@ def _build_vol_matched_chart_html(
     summary_html = _chart_summary_table(
         ("Strategy", "Raw Vol", "Target Vol", "Scale", "Matched Return", "Matched CAGR"),
         summary_rows,
+        strategy_indices=range(len(comparison.results)),
     )
     return chart_html + summary_html, trade_indices
 
@@ -543,7 +650,7 @@ def _build_risk_return_chart_html(
             font={"size": 9.5, "color": "#94a3b8"},
         )
 
-    for res in comparison.results:
+    for idx, res in enumerate(comparison.results):
         s = res.summary
         color = colors[res.name]
         hover = (
@@ -559,6 +666,7 @@ def _build_risk_return_chart_html(
                 y=[s.cagr * 100.0],
                 mode="markers+text",
                 name=res.name,
+                meta={"s": idx, "t": 0},
                 showlegend=False,
                 text=[res.name],
                 textposition="top center",
@@ -584,7 +692,14 @@ def _build_risk_return_chart_html(
     layout["yaxis"]["ticksuffix"] = "%"
     layout["yaxis"]["range"] = [min_cagr, max_cagr]
     fig.update_layout(**layout)
-    chart_html = str(fig.to_html(include_plotlyjs=False, full_html=False, config=_PLOT_CONFIG))
+    chart_html = str(
+        fig.to_html(
+            include_plotlyjs=False,
+            full_html=False,
+            div_id="doyaji-risk-return-chart",
+            config=_PLOT_CONFIG,
+        )
+    )
     summary_html = _chart_summary_table(
         ("Strategy", "CAGR", "Volatility", "Sharpe", "Sortino", "Calmar"),
         [
@@ -598,6 +713,7 @@ def _build_risk_return_chart_html(
             )
             for r in comparison.results
         ],
+        strategy_indices=range(len(comparison.results)),
     )
     return chart_html + summary_html
 
@@ -612,7 +728,7 @@ def _add_trade_marker_traces(
     trade_indices: list[int] = []
     multi = len(results) > 1
 
-    for res in results:
+    for idx, res in enumerate(results):
         if not res.trades:
             continue
         grouped = _group_trades_by_kind(res.name, res.trades, y_by_date(res))
@@ -628,6 +744,7 @@ def _add_trade_marker_traces(
                     y=ys,
                     mode="markers",
                     name=trace_name,
+                    meta={"s": idx, "t": 1},
                     legendgroup=f"trades-{kind}",
                     showlegend=False,
                     visible=False,
@@ -696,7 +813,7 @@ def _build_drawdown_chart_html(
     go: Any,
 ) -> tuple[str, list[int]]:
     fig = go.Figure()
-    for res in comparison.results:
+    for idx, res in enumerate(comparison.results):
         color = colors[res.name]
         fig.add_trace(
             go.Scatter(
@@ -707,6 +824,7 @@ def _build_drawdown_chart_html(
                 fillcolor=_hex_to_rgba(color, 0.14),
                 line={"color": color, "width": 1.4},
                 name=res.name,
+                meta={"s": idx, "t": 0},
                 showlegend=False,
                 hovertemplate="%{y:.2f}%<extra>" + html.escape(res.name) + "</extra>",
             )
@@ -748,6 +866,7 @@ def _build_drawdown_chart_html(
             )
             for r in comparison.results
         ],
+        strategy_indices=range(len(comparison.results)),
     )
     return chart_html + summary_html, trade_indices
 
@@ -762,13 +881,14 @@ def _build_yearly_chart_html(
         return ""
 
     fig = go.Figure()
-    for res in comparison.results:
+    for idx, res in enumerate(comparison.results):
         color = colors[res.name]
         fig.add_trace(
             go.Bar(
                 x=years,
                 y=[res.summary.yearly.get(y, 0.0) * 100.0 for y in years],
                 name=res.name,
+                meta={"s": idx, "t": 0},
                 showlegend=False,
                 marker={"color": color},
                 hovertemplate="%{y:+.2f}%<extra>" + html.escape(res.name) + "</extra>",
@@ -794,7 +914,14 @@ def _build_yearly_chart_html(
     layout["yaxis"]["ticksuffix"] = "%"
     layout["yaxis"]["zerolinecolor"] = "#94a3b8"
     fig.update_layout(**layout)
-    chart_html = str(fig.to_html(include_plotlyjs=False, full_html=False, config=_PLOT_CONFIG))
+    chart_html = str(
+        fig.to_html(
+            include_plotlyjs=False,
+            full_html=False,
+            div_id="doyaji-yearly-chart",
+            config=_PLOT_CONFIG,
+        )
+    )
     summary_rows: list[tuple[str, ...]] = []
     for res in comparison.results:
         vals = list(res.summary.yearly.values())
@@ -811,6 +938,7 @@ def _build_yearly_chart_html(
     summary_html = _chart_summary_table(
         ("Strategy", "Win Years", "Best Year", "Worst Year", "Avg Yearly"),
         summary_rows,
+        strategy_indices=range(len(comparison.results)),
     )
     return chart_html + summary_html
 
@@ -826,7 +954,8 @@ def _build_rolling_cagr_chart_html(
 
     fig = go.Figure()
     summary_rows: list[tuple[str, ...]] = []
-    for res in comparison.results:
+    summary_indices: list[int] = []
+    for idx, res in enumerate(comparison.results):
         xs, ys = _rolling_cagr_series(res, years)
         if not xs:
             continue
@@ -837,12 +966,14 @@ def _build_rolling_cagr_chart_html(
                 y=ys,
                 mode="lines",
                 name=res.name,
+                meta={"s": idx, "t": 0},
                 showlegend=False,
                 line={"color": color, "width": 1.7},
                 hovertemplate="%{y:+.2f}%<extra>" + html.escape(res.name) + "</extra>",
             )
         )
         arr = np.asarray(ys, dtype=np.float64) / 100.0
+        summary_indices.append(idx)
         summary_rows.append(
             (
                 _strategy_cell(res.name, color),
@@ -862,10 +993,18 @@ def _build_rolling_cagr_chart_html(
     layout["yaxis"]["ticksuffix"] = "%"
     layout["yaxis"]["zerolinecolor"] = "#94a3b8"
     fig.update_layout(**layout)
-    chart_html = str(fig.to_html(include_plotlyjs=False, full_html=False, config=_PLOT_CONFIG))
+    chart_html = str(
+        fig.to_html(
+            include_plotlyjs=False,
+            full_html=False,
+            div_id="doyaji-rolling-chart",
+            config=_PLOT_CONFIG,
+        )
+    )
     summary_html = _chart_summary_table(
         ("Strategy", "Min CAGR", "P10 CAGR", "Median CAGR", "Max CAGR", "Loss Prob"),
         summary_rows,
+        strategy_indices=summary_indices,
     )
     return chart_html + summary_html
 
@@ -922,7 +1061,7 @@ def _build_monthly_dist_chart_html(
         return ""
 
     fig = go.Figure()
-    for res in comparison.results:
+    for idx, res in enumerate(comparison.results):
         vals = [v * 100.0 for v in res.summary.monthly.values()]
         if not vals:
             continue
@@ -931,6 +1070,7 @@ def _build_monthly_dist_chart_html(
             go.Histogram(
                 x=vals,
                 name=res.name,
+                meta={"s": idx, "t": 0},
                 showlegend=False,
                 nbinsx=24,
                 opacity=0.65 if len(comparison.results) > 1 else 0.85,
@@ -945,7 +1085,14 @@ def _build_monthly_dist_chart_html(
     layout["xaxis"]["ticksuffix"] = "%"
     layout["yaxis"]["title"] = {"text": "Months", "font": {"size": 10.5, "color": "#6b7280"}}
     fig.update_layout(**layout)
-    chart_html = str(fig.to_html(include_plotlyjs=False, full_html=False, config=_PLOT_CONFIG))
+    chart_html = str(
+        fig.to_html(
+            include_plotlyjs=False,
+            full_html=False,
+            div_id="doyaji-monthly-dist-chart",
+            config=_PLOT_CONFIG,
+        )
+    )
     summary_rows: list[tuple[str, ...]] = []
     for res in comparison.results:
         vals = list(res.summary.monthly.values())
@@ -964,13 +1111,14 @@ def _build_monthly_dist_chart_html(
     summary_html = _chart_summary_table(
         ("Strategy", "Win Months", "Best Month", "Worst Month", "Avg Monthly", "Skew", "Kurtosis"),
         summary_rows,
+        strategy_indices=range(len(comparison.results)),
     )
     return chart_html + summary_html
 
 
-def _build_monthly_heatmaps(comparison: Comparison, go: Any) -> list[str]:
-    blocks: list[str] = []
-    for res in comparison.results:
+def _build_monthly_heatmaps(comparison: Comparison, go: Any) -> list[tuple[int, str]]:
+    blocks: list[tuple[int, str]] = []
+    for idx, res in enumerate(comparison.results):
         if not res.summary.monthly:
             continue
         years = sorted({int(k[:4]) for k in res.summary.monthly})
@@ -1019,7 +1167,7 @@ def _build_monthly_heatmaps(comparison: Comparison, go: Any) -> list[str]:
         layout["xaxis"]["showgrid"] = False
         fig.update_layout(**layout)
         chart_html = str(fig.to_html(include_plotlyjs=False, full_html=False, config=_PLOT_CONFIG))
-        blocks.append(chart_html + _monthly_avg_summary_table(res))
+        blocks.append((idx, chart_html + _monthly_avg_summary_table(res)))
     return blocks
 
 
@@ -1618,21 +1766,37 @@ def _fmt_rebalance(result: Result) -> str:
     return label
 
 
-def _wrap_chart(chart_html: str) -> str:
+def _wrap_chart(chart_html: str, *, strategy_idx: int | None = None) -> str:
     if not chart_html:
         return ""
-    return f'<div class="chart-card">{chart_html}</div>'
+    attr = f' data-strategy-idx="{strategy_idx}"' if strategy_idx is not None else ""
+    return f'<div class="chart-card"{attr}>{chart_html}</div>'
 
 
 def _chart_summary_table(
     headers: Sequence[str],
     rows: Sequence[Sequence[str]],
+    *,
+    strategy_indices: Sequence[int] | None = None,
 ) -> str:
     th = "".join(f"<th>{html.escape(h)}</th>" for h in headers)
-    tr = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in rows)
+    tr_parts: list[str] = []
+    for row_idx, row in enumerate(rows):
+        cells = "".join(f"<td>{c}</td>" for c in row)
+        if strategy_indices is not None and row_idx < len(strategy_indices):
+            s_idx = strategy_indices[row_idx]
+            tr_parts.append(
+                f'<tr class="strat-row" data-strategy-row="{s_idx}" role="button" tabindex="0" '
+                f'aria-pressed="true" title="Click to show or hide strategy on charts" '
+                f'onclick="doyajiToggleStrategy({s_idx})" '
+                f"onkeydown=\"if(event.key==='Enter'||event.key===' ')"
+                f'{{event.preventDefault();doyajiToggleStrategy({s_idx});}}">{cells}</tr>'
+            )
+        else:
+            tr_parts.append(f"<tr>{cells}</tr>")
     return (
         '<div class="chart-summary"><div class="tbl-wrap">'
-        f"<table><thead><tr>{th}</tr></thead><tbody>{tr}</tbody></table>"
+        f"<table><thead><tr>{th}</tr></thead><tbody>{''.join(tr_parts)}</tbody></table>"
         "</div></div>"
     )
 

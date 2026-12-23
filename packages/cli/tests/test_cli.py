@@ -443,6 +443,11 @@ def test_cli_html_report_uses_consistent_colors_sidebar_and_trade_markers(tmp_pa
     assert "Downside Capture" in split_html
     assert "Risk vs. Return (Volatility vs. CAGR)" in split_html
     assert "Trades: On" in split_html
+    assert "doyajiToggleStrategy" in split_html
+    assert 'data-strategy-row="0"' in split_html
+    assert "doyaji-sync-line" in split_html
+    assert "doyaji-rolling-chart" in split_html
+    assert 'data-strategy-idx="0"' in split_html
     assert "#2b6cb0" in split_html
     assert "#e0a100" in split_html
     assert "triangle-up" in split_html
