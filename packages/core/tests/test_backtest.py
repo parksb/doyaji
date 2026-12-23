@@ -124,7 +124,7 @@ def test_fx_conversion_and_cpi_real_deflation_exact_math() -> None:
     krw_nominal = doyaji.run(
         doyaji.buy_and_hold({"VOO": 1.0}),
         prices=frame,
-        initial_capital=100.0,
+        initial_capital=130_000.0,
         currency="KRW",
     )
     assert krw_nominal.currency == "KRW"
@@ -367,3 +367,60 @@ def test_time_varying_risk_free_rate_and_cash_yield() -> None:
     assert res_cash.execution is not None
     assert res_cash.execution.risk_free_rate == "FRED:DTB3"
     assert res_cash.execution.cash_yield == "FRED:DTB3"
+
+
+def test_krw_assets_avoid_double_fx_and_support_mixed_usd_krw_portfolio(tmp_path) -> None:
+    class DictProvider:
+        def __init__(self, store: dict[str, dict[date, float]]) -> None:
+            self.store = store
+
+        def fetch(self, ticker: str, start: date, end: date) -> dict[date, float]:
+            return {d: p for d, p in self.store.get(ticker, {}).items() if start <= d <= end}
+
+    days = [date(2024, 1, 2) + timedelta(days=i) for i in range(40)]
+    provider = DictProvider(
+        {
+            "360200.KS": {d: 10_000.0 * (1.0 + 0.005 * i) for i, d in enumerate(days)},
+            "IVV": {d: 500.0 * (1.0 + 0.002 * i) for i, d in enumerate(days)},
+            "KRW=X": {d: 1300.0 + 2.0 * i for i, d in enumerate(days)},
+        }
+    )
+    cache_db = tmp_path / "prices.db"
+
+    kr_auto = doyaji.run(
+        doyaji.buy_and_hold({"360200.KS": 1.0}),
+        start=days[0],
+        end=days[-1],
+        initial_capital=26_000_000.0,
+        provider=provider,
+        cache_path=cache_db,
+    )
+    kr_explicit = doyaji.run(
+        doyaji.buy_and_hold({"360200.KS": 1.0}),
+        start=days[0],
+        end=days[-1],
+        initial_capital=26_000_000.0,
+        currency="KRW",
+        provider=provider,
+        cache_path=cache_db,
+    )
+    assert kr_auto.currency == "KRW"
+    assert kr_explicit.currency == "KRW"
+    assert kr_explicit.initial_capital == pytest.approx(26_000_000.0)
+    assert kr_explicit.final_equity == pytest.approx(kr_auto.final_equity)
+    assert kr_explicit.summary.twrr == pytest.approx(0.005 * 39, rel=1e-4)
+
+    mixed = doyaji.run(
+        doyaji.buy_and_hold({"IVV": 0.5, "360200.KS": 0.5}),
+        start=days[0],
+        end=days[-1],
+        initial_capital=26_000_000.0,
+        contribution=Contribution(amount=1_000_000.0, cadence=Cadence.MONTHLY),
+        currency="KRW",
+        provider=provider,
+        cache_path=cache_db,
+    )
+    assert mixed.currency == "KRW"
+    assert mixed.initial_capital == pytest.approx(26_000_000.0)
+    assert mixed.net_contributed == pytest.approx(27_000_000.0)
+    assert any("Mixed market timezones" in w for w in mixed.warnings)

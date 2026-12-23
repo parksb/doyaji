@@ -7,20 +7,23 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Literal
 
-from doyaji.data import Provider, load
+from doyaji.data import Provider, infer_default_currency, load
 from doyaji.engine import (
     RunConfig,
     asset_only_tickers,
+    normalize_frame_currency,
     resolve_cash_yield_spec,
     simulate,
     slice_frame,
 )
 from doyaji.metrics import asset_correlations
 from doyaji.models import (
+    Calendar,
     Comparison,
     Contribution,
     DoyajiError,
     Execution,
+    Frequency,
     PortfolioSpec,
     PriceFrame,
     Rebalance,
@@ -49,12 +52,15 @@ def run(
     contribution: Contribution | None = None,
     benchmark: str | None = None,
     currency: str | None = None,
+    asset_currencies: Mapping[str, str] | None = None,
     real: bool = False,
     fx_ticker: str | None = None,
     cpi_ticker: str = "FRED:CPIAUCSL",
     rolling_years: Sequence[int] = (),
     risk_free_rate: float | str = 0.0,
     warmup_days: int | None = None,
+    frequency: Frequency | str = Frequency.AUTO,
+    calendar: Calendar | str = Calendar.UNION,
     name: str | None = None,
     provider: Provider | None = None,
     csv_dir: Path | None = None,
@@ -62,8 +68,9 @@ def run(
     refresh: bool = False,
     cache_path: Path | None = None,
 ) -> Result:
-    """Run a single backtest over aligned daily prices and return a typed Result."""
+    """Run a single backtest over aligned prices and return a typed Result."""
     resolved_rf = _normalize_rate_spec(risk_free_rate, allow_rf_alias=False)
+    resolved_freq = _resolve_frequency(frequency)
     cfg = _resolve_config(
         strategy,
         tickers=tickers,
@@ -79,11 +86,13 @@ def run(
         contribution=contribution,
         benchmark=benchmark,
         currency=currency,
+        asset_currencies=asset_currencies,
         warmup_days=warmup_days,
+        frequency=resolved_freq,
         name=name,
     )
 
-    active_fx = _resolve_fx_ticker(cfg.currency, fx_ticker)
+    active_fx = fx_ticker.strip().upper() if fx_ticker else None
     active_cpi = cpi_ticker.strip().upper() if real else None
     resolved_cash = resolve_cash_yield_spec(cfg.cash_yield, resolved_rf)
     rate_tickers = _rate_tickers(resolved_rf, resolved_cash)
@@ -95,7 +104,11 @@ def run(
         cfg.end,
         warmup_days=cfg.warmup_days,
         proxies=cfg.proxies,
-        extra_tickers=_optional_tickers(active_fx, active_cpi, *rate_tickers),
+        aux_tickers=_optional_tickers(active_cpi, *rate_tickers),
+        currency=cfg.currency,
+        asset_currencies=cfg.asset_currencies,
+        fx_ticker=active_fx,
+        calendar=calendar,
         provider=provider,
         csv_dir=csv_dir,
         offline=offline,
@@ -136,12 +149,15 @@ def compare(
     contribution: Contribution | None = None,
     benchmark: str | None = None,
     currency: str | None = None,
+    asset_currencies: Mapping[str, str] | None = None,
     real: bool = False,
     fx_ticker: str | None = None,
     cpi_ticker: str = "FRED:CPIAUCSL",
     rolling_years: Sequence[int] = (),
     risk_free_rate: float | str = 0.0,
     warmup_days: int | None = None,
+    frequency: Frequency | str = Frequency.AUTO,
+    calendar: Calendar | str = Calendar.UNION,
     provider: Provider | None = None,
     csv_dir: Path | None = None,
     offline: bool = False,
@@ -154,6 +170,7 @@ def compare(
         raise DoyajiError("EMPTY_SCENARIOS", "At least one strategy is required for comparison.")
 
     resolved_rf = _normalize_rate_spec(risk_free_rate, allow_rf_alias=False)
+    resolved_freq = _resolve_frequency(frequency)
     configs = [
         _resolve_config(
             item,
@@ -170,7 +187,9 @@ def compare(
             contribution=contribution,
             benchmark=benchmark,
             currency=currency,
+            asset_currencies=asset_currencies,
             warmup_days=warmup_days,
+            frequency=resolved_freq,
             name=label,
         )
         for label, item in named_items
@@ -178,12 +197,42 @@ def compare(
 
     all_tickers = _collect_tickers(configs)
     all_proxies = _collect_proxies(configs)
+    all_asset_ccys = _collect_asset_currencies(configs)
     resolved_start = start or min(c.start for c in configs)
     resolved_end = end or max(c.end for c in configs)
     max_warmup = max(c.warmup_days for c in configs)
     resolved_benchmark = benchmark or next((c.benchmark for c in configs if c.benchmark), None)
-    resolved_currency = configs[0].currency
-    active_fx = _resolve_fx_ticker(resolved_currency, fx_ticker)
+    resolved_currency = _resolve_comparison_currency(
+        currency,
+        named_items,
+        all_tickers,
+        all_asset_ccys,
+    )
+    configs = [
+        RunConfig(
+            name=c.name,
+            strategy=c.strategy,
+            tickers=c.tickers,
+            proxies=c.proxies,
+            start=c.start,
+            end=c.end,
+            initial_capital=c.initial_capital,
+            fractional=c.fractional,
+            fee_bps=c.fee_bps,
+            slippage_bps=c.slippage_bps,
+            contribution=c.contribution,
+            benchmark=c.benchmark,
+            currency=resolved_currency,
+            asset_currencies=all_asset_ccys,
+            execution=c.execution,
+            cash_yield=c.cash_yield,
+            warmup_days=c.warmup_days,
+            frequency=c.frequency,
+        )
+        for c in configs
+    ]
+
+    active_fx = fx_ticker.strip().upper() if fx_ticker else None
     active_cpi = cpi_ticker.strip().upper() if real else None
     rate_tickers = _rate_tickers(
         resolved_rf,
@@ -197,7 +246,11 @@ def compare(
         resolved_end,
         warmup_days=max_warmup,
         proxies=all_proxies,
-        extra_tickers=_optional_tickers(active_fx, active_cpi, *rate_tickers),
+        aux_tickers=_optional_tickers(active_cpi, *rate_tickers),
+        currency=resolved_currency,
+        asset_currencies=all_asset_ccys,
+        fx_ticker=active_fx,
+        calendar=calendar,
         provider=provider,
         csv_dir=csv_dir,
         offline=offline,
@@ -224,10 +277,18 @@ def compare(
         for cfg in configs
     ]
 
-    active_frame = slice_frame(frame, start_index)
     aux_rate_tickers = tuple(
         t for t in rate_tickers if t not in all_tickers and t != resolved_benchmark
     )
+    excluded_aux = {t for t in (active_fx, active_cpi, *aux_rate_tickers) if t}
+    norm_frame = normalize_frame_currency(
+        frame,
+        resolved_currency,
+        asset_currencies=all_asset_ccys,
+        fx_ticker=active_fx,
+        excluded_tickers=excluded_aux,
+    )
+    active_frame = slice_frame(norm_frame, start_index)
     asset_tickers = asset_only_tickers(
         active_frame.tickers,
         active_fx,
@@ -269,11 +330,14 @@ def sweep(
     contribution: Contribution | None = None,
     benchmark: str | None = None,
     currency: str | None = None,
+    asset_currencies: Mapping[str, str] | None = None,
     real: bool = False,
     fx_ticker: str | None = None,
     cpi_ticker: str = "FRED:CPIAUCSL",
     rolling_years: Sequence[int] = (),
     risk_free_rate: float | str = 0.0,
+    frequency: Frequency | str = Frequency.AUTO,
+    calendar: Calendar | str = Calendar.UNION,
     provider: Provider | None = None,
     csv_dir: Path | None = None,
     offline: bool = False,
@@ -335,11 +399,14 @@ def sweep(
         contribution=contribution,
         benchmark=benchmark,
         currency=currency,
+        asset_currencies=asset_currencies,
         real=real,
         fx_ticker=fx_ticker,
         cpi_ticker=cpi_ticker,
         rolling_years=rolling_years,
         risk_free_rate=risk_free_rate,
+        frequency=frequency,
+        calendar=calendar,
         provider=provider,
         csv_dir=csv_dir,
         offline=offline,
@@ -379,7 +446,9 @@ def _resolve_config(
     contribution: Contribution | None,
     benchmark: str | None,
     currency: str | None,
+    asset_currencies: Mapping[str, str] | None,
     warmup_days: int | None,
+    frequency: Frequency,
     name: str | None,
 ) -> RunConfig:
     if warmup_days is not None and warmup_days < 0:
@@ -405,10 +474,17 @@ def _resolve_config(
             name=name or spec.name,
         )
         spec_cash = _normalize_rate_spec(spec.cash_yield, allow_rf_alias=True)
+        merged_tickers = _merge_tickers(list(spec.weights.keys()), tickers)
+        merged_ccys = _merge_asset_currencies(spec.asset_currencies, asset_currencies)
+        resolved_ccy = (
+            currency.strip().upper()
+            if currency
+            else (spec.currency or infer_default_currency(merged_tickers, merged_ccys))
+        )
         return RunConfig(
             name=name or spec.name,
             strategy=strategy,
-            tickers=_merge_tickers(list(spec.weights.keys()), tickers),
+            tickers=merged_tickers,
             proxies=_merge_proxies(spec.proxies, proxies),
             start=start or spec.start or default_start,
             end=end or spec.end or today,
@@ -420,10 +496,12 @@ def _resolve_config(
             slippage_bps=slippage_bps if slippage_bps is not None else spec.slippage_bps,
             contribution=contribution if contribution is not None else spec.contribution,
             benchmark=_norm_opt(benchmark) or spec.benchmark,
-            currency=(currency or spec.currency).upper(),
+            currency=resolved_ccy,
+            asset_currencies=merged_ccys,
             execution=resolved_exec if resolved_exec is not None else spec.execution,
             cash_yield=resolved_cash_override if resolved_cash_override is not None else spec_cash,
             warmup_days=warmup_days if warmup_days is not None else 0,
+            frequency=frequency,
         )
 
     adapted = adapt(raw, name=name, tickers=tickers, warmup_days=warmup_days)
@@ -434,11 +512,18 @@ def _resolve_config(
         if warmup_days is not None
         else max(0, int(getattr(adapted, "warmup_days", 0) or 0))
     )
+    merged_tickers = _merge_tickers(declared, tickers)
+    merged_ccys = _merge_asset_currencies(None, asset_currencies)
+    resolved_ccy = (
+        currency.strip().upper()
+        if currency
+        else infer_default_currency(merged_tickers, merged_ccys)
+    )
 
     return RunConfig(
         name=str(resolved_name),
         strategy=adapted,
-        tickers=_merge_tickers(declared, tickers),
+        tickers=merged_tickers,
         proxies=_merge_proxies(None, proxies),
         start=start or default_start,
         end=end or today,
@@ -448,10 +533,12 @@ def _resolve_config(
         slippage_bps=slippage_bps if slippage_bps is not None else 0.0,
         contribution=contribution,
         benchmark=_norm_opt(benchmark),
-        currency=(currency or "USD").upper(),
+        currency=resolved_ccy,
+        asset_currencies=merged_ccys,
         execution=resolved_exec if resolved_exec is not None else Execution.CLOSE,
         cash_yield=resolved_cash_override if resolved_cash_override is not None else 0.0,
         warmup_days=resolved_warmup,
+        frequency=frequency,
     )
 
 
@@ -463,24 +550,34 @@ def _load_scenario_prices(
     *,
     warmup_days: int = 0,
     proxies: Mapping[str, Sequence[str]] | None,
-    extra_tickers: Sequence[str],
+    aux_tickers: Sequence[str],
+    currency: str,
+    asset_currencies: Mapping[str, str],
+    fx_ticker: str | None,
+    calendar: Calendar | str,
     provider: Provider | None,
     csv_dir: Path | None,
     offline: bool,
     refresh: bool,
     cache_path: Path | None,
 ) -> PriceFrame:
-    needed = [*tickers, *extra_tickers]
+    primary = list(tickers)
     if benchmark:
-        needed.append(benchmark)
+        primary.append(benchmark)
 
     fetch_start = _warmup_fetch_start(start, warmup_days)
     try:
         return load(
-            needed,
+            primary,
             fetch_start,
             end,
+            aux_tickers=aux_tickers,
             proxies=proxies,
+            currency=currency,
+            asset_currencies=asset_currencies,
+            fx_ticker=fx_ticker,
+            calendar=calendar,
+            benchmark=benchmark,
             provider=provider,
             csv_dir=csv_dir,
             offline=offline,
@@ -490,10 +587,16 @@ def _load_scenario_prices(
     except DoyajiError as err:
         if offline and err.code == "CACHE_MISS" and fetch_start < start:
             return load(
-                needed,
+                primary,
                 start,
                 end,
+                aux_tickers=aux_tickers,
                 proxies=proxies,
+                currency=currency,
+                asset_currencies=asset_currencies,
+                fx_ticker=fx_ticker,
+                calendar=calendar,
+                benchmark=benchmark,
                 provider=provider,
                 csv_dir=csv_dir,
                 offline=offline,
@@ -559,6 +662,60 @@ def _resolve_execution(value: Execution | str | None) -> Execution | None:
         ) from err
 
 
+def _resolve_frequency(value: Frequency | str) -> Frequency:
+    try:
+        return Frequency(value)
+    except ValueError as err:
+        raise DoyajiError(
+            "INVALID_FREQUENCY",
+            f"Invalid frequency '{value}'.",
+            hint="Supported values: auto, daily, weekly, monthly, quarterly, yearly.",
+        ) from err
+
+
+def _resolve_comparison_currency(
+    explicit_currency: str | None,
+    named_items: Sequence[tuple[str | None, ScenarioInput]],
+    all_tickers: Sequence[str],
+    asset_currencies: Mapping[str, str],
+) -> str:
+    if explicit_currency:
+        return explicit_currency.strip().upper()
+    for _, item in named_items:
+        if isinstance(item, PortfolioSpec) and item.currency:
+            return item.currency.strip().upper()
+    return infer_default_currency(all_tickers, asset_currencies)
+
+
+def _collect_asset_currencies(configs: Sequence[RunConfig]) -> dict[str, str]:
+    merged: dict[str, str] = {}
+    for cfg in configs:
+        for ticker, ccy in cfg.asset_currencies.items():
+            if ticker not in merged:
+                merged[ticker] = ccy
+    return merged
+
+
+def _merge_asset_currencies(
+    base: Mapping[str, str] | None,
+    override: Mapping[str, str] | None,
+) -> dict[str, str]:
+    merged: dict[str, str] = {}
+    for source in (base, override):
+        if not source:
+            continue
+        for raw_ticker, raw_ccy in source.items():
+            ticker = raw_ticker.strip().upper()
+            ccy = raw_ccy.strip().upper()
+            if not ticker or not ccy:
+                raise DoyajiError(
+                    "INVALID_CURRENCY",
+                    f"Invalid asset currency mapping '{raw_ticker}={raw_ccy}'.",
+                )
+            merged[ticker] = ccy
+    return merged
+
+
 def _warmup_fetch_start(start: datetime.date, warmup_days: int) -> datetime.date:
     if warmup_days <= 0:
         return start
@@ -575,13 +732,6 @@ def _resolve_start_index(
     if not apply_start or not frame.dates:
         return 0
     return bisect_left(frame.dates, start)
-
-
-def _resolve_fx_ticker(currency: str, fx_ticker: str | None) -> str | None:
-    if fx_ticker:
-        return fx_ticker.strip().upper()
-    code = currency.strip().upper()
-    return None if code == "USD" else f"{code}=X"
 
 
 def _optional_tickers(*values: str | None) -> tuple[str, ...]:

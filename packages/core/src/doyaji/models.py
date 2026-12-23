@@ -83,17 +83,21 @@ class PortfolioSpec(msgspec.Struct, frozen=True, kw_only=True):
     cash_yield: float | str = 0.0
     contribution: Contribution | None = None
     benchmark: str | None = None
-    currency: str = "USD"
+    currency: str | None = None
+    asset_currencies: dict[str, str] = msgspec.field(default_factory=dict)
     proxies: dict[str, list[str]] = msgspec.field(default_factory=dict)
 
     def validated(self, *, normalize: bool = False) -> PortfolioSpec:
         """Return a validated copy, optionally normalizing positive weights to sum to 1."""
         cleaned = _clean_weights(self.weights, normalize=normalize)
         _validate_scalars(self)
+        cleaned_ccys = _clean_asset_currencies(self.asset_currencies)
+        resolved_ccy = self.currency.strip().upper() if self.currency else None
         return msgspec.structs.replace(
             self,
             weights=cleaned,
-            currency=self.currency.upper(),
+            currency=resolved_ccy or None,
+            asset_currencies=cleaned_ccys,
             benchmark=self.benchmark.strip().upper() if self.benchmark else None,
         )
 
@@ -386,3 +390,18 @@ def _validate_scalars(spec: PortfolioSpec) -> None:
             "INVALID_COST",
             "fee_bps and slippage_bps must be non-negative.",
         )
+
+
+def _clean_asset_currencies(mapping: dict[str, str]) -> dict[str, str]:
+    cleaned: dict[str, str] = {}
+    for raw_ticker, raw_ccy in mapping.items():
+        ticker = raw_ticker.strip().upper()
+        ccy = raw_ccy.strip().upper()
+        if not ticker or not ccy:
+            raise DoyajiError(
+                "INVALID_CURRENCY",
+                "Asset currency mapping requires non-empty ticker and currency "
+                f"(got '{raw_ticker}={raw_ccy}').",
+            )
+        cleaned[ticker] = ccy
+    return cleaned

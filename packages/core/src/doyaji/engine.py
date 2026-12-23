@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from numpy.typing import NDArray
 
 from doyaji.account import Account
+from doyaji.data import infer_currency
 from doyaji.metrics import asset_correlations, compute_drawdown_series, compute_nav, summarize
 from doyaji.models import (
     Cashflow,
@@ -15,6 +16,7 @@ from doyaji.models import (
     DoyajiError,
     Execution,
     ExecutionStats,
+    Frequency,
     PriceFrame,
     Result,
     SeriesPoint,
@@ -40,9 +42,11 @@ class RunConfig:
     contribution: Contribution | None
     benchmark: str | None
     currency: str
+    asset_currencies: dict[str, str] = field(default_factory=dict)
     execution: Execution = Execution.CLOSE
     cash_yield: float | str = 0.0
     warmup_days: int = 0
+    frequency: Frequency = Frequency.AUTO
 
 
 def simulate(
@@ -57,24 +61,42 @@ def simulate(
     cpi_ticker: str | None = None,
 ) -> Result:
     """Execute a resolved strategy over an aligned PriceFrame and return a full Result."""
-    active_frame = slice_frame(frame, start_index)
+    active_benchmark = benchmark_override or cfg.benchmark
+    cash_spec = resolve_cash_yield_spec(cfg.cash_yield, risk_free_rate)
+    aux_rate_tickers = tuple(
+        t
+        for t in (
+            risk_free_rate if isinstance(risk_free_rate, str) else None,
+            cash_spec if isinstance(cash_spec, str) else None,
+        )
+        if t and t not in cfg.tickers and t != active_benchmark
+    )
+    excluded_aux = {t for t in (fx_ticker, cpi_ticker, *aux_rate_tickers) if t}
+
+    work_frame = normalize_frame_currency(
+        frame,
+        cfg.currency,
+        asset_currencies=cfg.asset_currencies,
+        fx_ticker=fx_ticker,
+        excluded_tickers=excluded_aux,
+    )
+    active_frame = slice_frame(work_frame, start_index)
     n = len(active_frame)
     if n < 2:
         raise DoyajiError(
             "INSUFFICIENT_DATA",
-            f"Need at least 2 trading days to run a backtest (got {n}).",
+            f"Need at least 2 bars to run a backtest (got {n}).",
         )
 
-    cash_spec = resolve_cash_yield_spec(cfg.cash_yield, risk_free_rate)
     cash_rates = _daily_rate_series(active_frame, cash_spec)
 
     if isinstance(cfg.strategy, Composite):
         equity, trades, cashflows, time_in_market, warnings = _run_composite_loop(
-            cfg, cfg.strategy, frame, start_index=start_index, cash_rates=cash_rates
+            cfg, cfg.strategy, work_frame, start_index=start_index, cash_rates=cash_rates
         )
     else:
         equity, trades, cashflows, time_in_market, warnings = _run_single_loop(
-            cfg, cfg.strategy, frame, start_index=start_index, cash_rates=cash_rates
+            cfg, cfg.strategy, work_frame, start_index=start_index, cash_rates=cash_rates
         )
 
     if cfg.warmup_days > 0 and start_index < cfg.warmup_days:
@@ -83,15 +105,17 @@ def simulate(
             f"Insufficient warmup history before {active_frame.dates[0].isoformat()}: "
             f"requested {cfg.warmup_days} bars, loaded {start_index}.",
         )
+    for warn in active_frame.warnings:
+        if warn not in warnings:
+            warnings.append(warn)
 
-    active_benchmark = benchmark_override or cfg.benchmark
     bench_prices = (
         active_frame.series(active_benchmark).copy()
         if active_benchmark and active_benchmark in active_frame.tickers
         else None
     )
 
-    scale = _series_scale(active_frame, fx_ticker=fx_ticker, cpi_ticker=cpi_ticker)
+    scale = _real_scale(active_frame, cpi_ticker=cpi_ticker)
     scaled_equity = equity * scale
     scaled_initial = cfg.initial_capital * float(scale[0])
     scaled_cashflows = _scale_cashflows(cashflows, active_frame.dates, scale)
@@ -117,6 +141,7 @@ def simulate(
         risk_free_series=rf_series,
         rolling_years=rolling_years,
         time_in_market=time_in_market,
+        frequency=cfg.frequency,
     )
 
     series = [
@@ -138,14 +163,6 @@ def simulate(
         active_frame.dates,
         risk_free_rate=risk_free_rate,
         cash_spec=cash_spec,
-    )
-    aux_rate_tickers = tuple(
-        t
-        for t in (
-            risk_free_rate if isinstance(risk_free_rate, str) else None,
-            cash_spec if isinstance(cash_spec, str) else None,
-        )
-        if t and t not in cfg.tickers and t != active_benchmark
     )
     asset_tickers = asset_only_tickers(
         active_frame.tickers,
@@ -183,13 +200,27 @@ def slice_frame(frame: PriceFrame, start_index: int) -> PriceFrame:
     dates = frame.dates[start_index:]
     prices = frame.prices[start_index:]
     if not dates:
-        return PriceFrame(dates=(), tickers=frame.tickers, prices=prices, provenance={})
+        return PriceFrame(
+            dates=(),
+            tickers=frame.tickers,
+            prices=prices,
+            provenance={},
+            currency=frame.currency,
+            warnings=frame.warnings,
+        )
     win_start, win_end = dates[0], dates[-1]
     provenance = {
         ticker: _clip_provenance_strings(segs, win_start, win_end)
         for ticker, segs in frame.provenance.items()
     }
-    return PriceFrame(dates=dates, tickers=frame.tickers, prices=prices, provenance=provenance)
+    return PriceFrame(
+        dates=dates,
+        tickers=frame.tickers,
+        prices=prices,
+        provenance=provenance,
+        currency=frame.currency,
+        warnings=frame.warnings,
+    )
 
 
 def asset_only_tickers(
@@ -201,7 +232,7 @@ def asset_only_tickers(
 ) -> tuple[str, ...]:
     """Filter out auxiliary FX, CPI, and rate tickers from a PriceFrame ticker list."""
     excluded = {t for t in (fx_ticker, cpi_ticker, *extra_excluded) if t}
-    return tuple(t for t in frame_tickers if t not in excluded)
+    return tuple(t for t in frame_tickers if t not in excluded and not t.endswith("=X"))
 
 
 def resolve_cash_yield_spec(
@@ -605,15 +636,69 @@ def _sleeve_deploy_weights(
     return {ticker: weight / total_w for ticker, weight in current.items()}
 
 
-def _series_scale(
+def normalize_frame_currency(
+    frame: PriceFrame,
+    target_currency: str,
+    *,
+    asset_currencies: Mapping[str, str],
+    fx_ticker: str | None,
+    excluded_tickers: set[str],
+) -> PriceFrame:
+    """Convert non-auxiliary price columns in a raw PriceFrame into target_currency."""
+    if frame.currency == target_currency:
+        return frame
+
+    prices = frame.prices.copy()
+    changed = False
+
+    def fx_series(ccy: str) -> NDArray[np.float64] | None:
+        candidates: list[str] = []
+        if fx_ticker and (ccy == target_currency or target_currency == "USD"):
+            candidates.append(fx_ticker)
+        candidates.append(f"{ccy}=X")
+        for sym in candidates:
+            if sym in frame.tickers:
+                return frame.series(sym)
+        return None
+
+    for col, ticker in enumerate(frame.tickers):
+        if ticker in excluded_tickers or ticker.endswith("=X") or ticker.startswith("FRED:"):
+            continue
+        src_ccy = frame.currency or infer_currency(ticker, asset_currencies)
+        if src_ccy == target_currency:
+            continue
+        factor = np.ones(len(frame), dtype=np.float64)
+        if src_ccy != "USD":
+            src_fx = fx_series(src_ccy)
+            if src_fx is None:
+                continue
+            factor = factor / src_fx
+        if target_currency != "USD":
+            dst_fx = fx_series(target_currency)
+            if dst_fx is None:
+                continue
+            factor = factor * dst_fx
+        prices[:, col] = prices[:, col] * factor
+        changed = True
+
+    if not changed:
+        return frame
+    return PriceFrame(
+        dates=frame.dates,
+        tickers=frame.tickers,
+        prices=prices,
+        provenance=frame.provenance,
+        currency=target_currency,
+        warnings=frame.warnings,
+    )
+
+
+def _real_scale(
     frame: PriceFrame,
     *,
-    fx_ticker: str | None,
     cpi_ticker: str | None,
 ) -> NDArray[np.float64]:
     scale = np.ones(len(frame), dtype=np.float64)
-    if fx_ticker and fx_ticker in frame.tickers:
-        scale = scale * frame.series(fx_ticker)
     if cpi_ticker and cpi_ticker in frame.tickers:
         cpi = frame.series(cpi_ticker)
         scale = scale / (cpi / cpi[0])
