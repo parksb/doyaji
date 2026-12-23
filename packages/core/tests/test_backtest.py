@@ -424,3 +424,32 @@ def test_krw_assets_avoid_double_fx_and_support_mixed_usd_krw_portfolio(tmp_path
     assert mixed.initial_capital == pytest.approx(26_000_000.0)
     assert mixed.net_contributed == pytest.approx(27_000_000.0)
     assert any("Mixed market timezones" in w for w in mixed.warnings)
+
+
+def test_real_backtest_deflates_risk_free_rate_without_double_counting_inflation() -> None:
+    dates = tuple(date(2015 + i // 12, (i % 12) + 1, 28) for i in range(61))
+    rng = np.random.default_rng(19)
+    nom_rets = rng.normal(0.008, 0.035, size=60)
+    stock = np.concatenate(([100.0], 100.0 * np.cumprod(1.0 + nom_rets)))
+    cpi = np.array([200.0 * (1.0025**i) for i in range(61)], dtype=np.float64)
+    rf = np.full(61, 3.0, dtype=np.float64)
+    frame = PriceFrame(
+        dates=dates,
+        tickers=("US_STOCK", "FRED:CPIAUCSL", "FRED:FFRF"),
+        prices=np.column_stack([stock, cpi, rf]),
+    )
+
+    nom = doyaji.run(
+        doyaji.buy_and_hold({"US_STOCK": 1.0}),
+        prices=frame,
+        risk_free_rate="FRED:FFRF",
+    )
+    real = doyaji.run(
+        doyaji.buy_and_hold({"US_STOCK": 1.0}),
+        prices=frame,
+        risk_free_rate="FRED:FFRF",
+        real=True,
+    )
+
+    assert real.summary.cagr < nom.summary.cagr
+    assert real.summary.sharpe == pytest.approx(nom.summary.sharpe, abs=0.02)

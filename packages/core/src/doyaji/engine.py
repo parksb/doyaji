@@ -121,11 +121,10 @@ def simulate(
     scaled_cashflows = _scale_cashflows(cashflows, active_frame.dates, scale)
     scaled_bench = bench_prices * scale if bench_prices is not None else None
 
-    rf_scalar = 0.0 if isinstance(risk_free_rate, str) else float(risk_free_rate)
-    rf_series = (
-        _daily_rate_series(active_frame, risk_free_rate)
-        if isinstance(risk_free_rate, str)
-        else None
+    rf_scalar, rf_series = _risk_free_inputs(
+        active_frame,
+        risk_free_rate,
+        cpi_ticker=cpi_ticker,
     )
 
     nav = compute_nav(active_frame.dates, scaled_equity, scaled_cashflows)
@@ -767,6 +766,32 @@ def _execution_stats(
         cash_yield=_format_rate_spec(cash_spec),
         target_weights=target_weights,
     )
+
+
+def _risk_free_inputs(
+    frame: PriceFrame,
+    risk_free_rate: float | str,
+    *,
+    cpi_ticker: str | None,
+) -> tuple[float, NDArray[np.float64] | None]:
+    if isinstance(risk_free_rate, str):
+        rf_series = _daily_rate_series(frame, risk_free_rate)
+        rf_scalar = 0.0
+    else:
+        rf_scalar = float(risk_free_rate)
+        rf_series = None
+
+    if cpi_ticker and cpi_ticker in frame.tickers:
+        if rf_series is None and rf_scalar != 0.0:
+            rf_series = _daily_rate_series(frame, rf_scalar)
+        if rf_series is not None:
+            cpi = frame.series(cpi_ticker)
+            prev_cpi = cpi[:-1]
+            infl_ratio = np.where(prev_cpi > 0.0, cpi[1:] / prev_cpi, 1.0)
+            rf_series = (1.0 + rf_series) / infl_ratio - 1.0
+            rf_scalar = 0.0
+
+    return rf_scalar, rf_series
 
 
 def _daily_rate_series(
