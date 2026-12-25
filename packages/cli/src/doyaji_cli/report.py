@@ -4,10 +4,11 @@ import datetime
 import html
 import sys
 from bisect import bisect_left
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import msgspec
 import numpy as np
 
 from doyaji.models import Comparison, Result, Trade
@@ -39,17 +40,7 @@ _MONTH_LABELS = (
     "Dec",
 )
 
-_PLOT_CONFIG = {
-    "responsive": True,
-    "displaylogo": False,
-    "modeBarButtonsToRemove": ["lasso2d", "select2d", "autoScale2d"],
-}
-
-_TRADE_STYLES = {
-    "buy": ("Buy", "triangle-up", "#16a34a", 7),
-    "sell": ("Sell", "triangle-down", "#dc2626", 7),
-    "rebalance": ("Rebalance", "diamond", "#475569", 6),
-}
+_KIND_TO_ID = {"buy": 0, "sell": 1, "rebalance": 2}
 
 _REPORT_CSS = """
 *{box-sizing:border-box;}
@@ -113,13 +104,406 @@ footer{margin-top:28px;padding-top:14px;border-top:1px solid #e5e7eb;
 @media print{body{margin:0;padding:12px;}.chart-card{break-inside:avoid;}}
 """
 
+_REPORT_JS = """
+(function(){
+var D=window._DOYAJI;if(!D)return;
+var CFG={
+  responsive:true,displaylogo:false,
+  modeBarButtonsToRemove:['lasso2d','select2d','autoScale2d']
+};
+var TS=[
+  ['Buy','triangle-up','#16a34a',7],
+  ['Sell','triangle-down','#dc2626',7],
+  ['Rebalance','diamond','#475569',6]
+];
+var ML=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+var _scale='linear',_trades=false,_hidden={};
+var _charts=[],_sync=[],_scaleTargets=[];
+function esc(s){
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+function rgba(hex,a){
+  var h=hex.replace('#','');
+  var r=parseInt(h.slice(0,2),16),g=parseInt(h.slice(2,4),16),b=parseInt(h.slice(4,6),16);
+  return 'rgba('+r+','+g+','+b+','+a+')';
+}
+function isoDates(d0,dt){
+  var p=d0.split('-'),base=Date.UTC(+p[0],+p[1]-1,+p[2]);
+  return dt.map(function(off){return new Date(base+off*86400000).toISOString().slice(0,10);});
+}
+var X=D.d0&&D.dt?isoDates(D.d0,D.dt):[];
+function baseLayout(title,h,b){
+  return {
+    title:{text:'<b>'+title+'</b>',x:0,xanchor:'left',font:{size:13,color:'#111827'}},
+    height:h,paper_bgcolor:'#fff',plot_bgcolor:'#fff',hovermode:'x unified',
+    hoverlabel:{bgcolor:'#fff',bordercolor:'#d1d5db',font:{size:11,color:'#111827'}},
+    font:{
+      family:"system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
+      size:11,color:'#4b5563'
+    },
+    margin:{l:52,r:16,t:36,b:b||38},
+    legend:{
+      orientation:'h',yanchor:'bottom',y:1.02,xanchor:'right',x:1,
+      bgcolor:'rgba(255,255,255,0.85)',font:{size:11,color:'#374151'}
+    },
+    xaxis:{
+      showgrid:true,gridcolor:'#eef1f5',gridwidth:1,
+      showline:false,zeroline:false,tickfont:{size:10.5,color:'#6b7280'}
+    },
+    yaxis:{
+      showgrid:true,gridcolor:'#eef1f5',gridwidth:1,showline:false,
+      zeroline:true,zerolinecolor:'#cbd5e1',zerolinewidth:1,
+      tickfont:{size:10.5,color:'#6b7280'}
+    }
+  };
+}
+function hline(y,dash,color,w){
+  return {
+    type:'line',xref:'paper',x0:0,x1:1,yref:'y',y0:y,y1:y,
+    line:{width:w||1,dash:dash||'dot',color:color||'#94a3b8'}
+  };
+}
+function vline(x,dash,color){
+  return {
+    type:'line',xref:'x',x0:x,x1:x,yref:'paper',y0:0,y1:1,
+    line:{width:1,dash:dash||'dot',color:color||'#94a3b8'}
+  };
+}
+function fmtNum(v){
+  return Number(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+}
+function fmtTrade(name,day,kind,legs,more){
+  var hdr='<b>'+esc(name)+' - '+TS[kind][0]+' ('+day+')</b>';
+  var lines=legs.map(function(g){
+    var sym=D.tk?D.tk[g[0]]:g[0];
+    return (g[3]?'SELL':'BUY')+' '+fmtNum(g[1])+' '+esc(sym)+' @ '+fmtNum(g[2]);
+  });
+  if(more>0)lines.push('... (+'+more+' more)');
+  return hdr+'<br>'+lines.join('<br>');
+}
+var tradeCache=D.s.map(function(st){
+  var b=[[[],[],[]],[[],[],[]],[[],[],[]]];
+  (st.tr||[]).forEach(function(ev){
+    var idx=ev[0],k=ev[1],day=X[idx];
+    if(day===undefined)return;
+    b[k][0].push(idx);b[k][1].push(day);b[k][2].push(fmtTrade(st.n,day,k,ev[2],ev[3]||0));
+  });
+  return b;
+});
+function addTradeTraces(traces,yKey){
+  var multi=D.s.length>1;
+  D.s.forEach(function(st,si){
+    var ys=st[yKey];if(!ys)return;
+    for(var k=0;k<3;k++){
+      var bk=tradeCache[si][k];if(!bk[0].length)continue;
+      var style=TS[k];
+      traces.push({
+        type:'scatter',mode:'markers',x:bk[1],
+        y:bk[0].map(function(di){return ys[di];}),
+        name:multi?(style[0]+' ('+st.n+')'):style[0],
+        meta:{s:si,t:1,ti:bk[0],yk:yKey},
+        legendgroup:'trades-'+k,showlegend:false,visible:false,
+        text:bk[2],hovertemplate:'%{text}<extra></extra>',
+        marker:{symbol:style[1],size:style[3],color:style[2],line:{color:'#fff',width:0.7}}
+      });
+    }
+  });
+}
+function renderAll(){
+  var retT=D.s.map(function(st,si){
+    return {
+      type:'scatter',mode:'lines',x:X,y:st.r,name:st.n,meta:{s:si,t:0,yk:'r'},
+      showlegend:false,line:{color:st.c,width:1.8},
+      hovertemplate:'%{y:+.2f}%<extra>'+esc(st.n)+'</extra>'
+    };
+  });
+  addTradeTraces(retT,'r');
+  var retL=baseLayout('Cumulative Returns (%)',330,30);
+  retL.yaxis.ticksuffix='%';retL.shapes=[hline(0)];
+  Plotly.newPlot('doyaji-returns-chart',retT,retL,CFG);
+  _charts.push('doyaji-returns-chart');_sync.push('doyaji-returns-chart');
+  _scaleTargets.push({
+    id:'doyaji-returns-chart',
+    lin:'<b>Cumulative Returns (%)</b>',
+    log:'<b>Cumulative Returns (Log, 1x Base)</b>'
+  });
+
+  if(D.vm&&document.getElementById('doyaji-vol-matched-chart')){
+    var vmT=D.s.map(function(st,si){
+      return {
+        type:'scatter',mode:'lines',x:X,y:st.vm,name:st.n,meta:{s:si,t:0,yk:'vm'},
+        showlegend:false,line:{color:st.c,width:1.8},
+        hovertemplate:'%{y:+.2f}%<extra>'+esc(st.n)+'</extra>'
+      };
+    });
+    addTradeTraces(vmT,'vm');
+    var vmL=baseLayout('Cumulative Returns (Volatility Matched)',280,30);
+    vmL.yaxis.ticksuffix='%';vmL.shapes=[hline(0)];
+    Plotly.newPlot('doyaji-vol-matched-chart',vmT,vmL,CFG);
+    _charts.push('doyaji-vol-matched-chart');_sync.push('doyaji-vol-matched-chart');
+    _scaleTargets.push({
+      id:'doyaji-vol-matched-chart',
+      lin:'<b>Cumulative Returns (Volatility Matched)</b>',
+      log:'<b>Cumulative Returns (Volatility Matched, Log)</b>'
+    });
+  }
+
+  var ddT=D.s.map(function(st,si){
+    return {
+      type:'scatter',mode:'lines',x:X,y:st.dd,name:st.n,meta:{s:si,t:0},
+      fill:'tozeroy',fillcolor:rgba(st.c,0.14),line:{color:st.c,width:1.4},
+      showlegend:false,hovertemplate:'%{y:.2f}%<extra>'+esc(st.n)+'</extra>'
+    };
+  });
+  addTradeTraces(ddT,'dd');
+  var ddL=baseLayout('Underwater Drawdown (%)',235,38);
+  ddL.yaxis.ticksuffix='%';ddL.yaxis.zerolinecolor='#94a3b8';
+  Plotly.newPlot('doyaji-drawdown-chart',ddT,ddL,CFG);
+  _charts.push('doyaji-drawdown-chart');_sync.push('doyaji-drawdown-chart');
+
+  if(D.yrs&&D.yrs.length&&document.getElementById('doyaji-yearly-chart')){
+    var yrT=D.s.map(function(st,si){
+      return {
+        type:'bar',x:D.yrs,y:st.yr,name:st.n,meta:{s:si,t:0},
+        showlegend:false,marker:{color:st.c},
+        hovertemplate:'%{y:+.2f}%<extra>'+esc(st.n)+'</extra>'
+      };
+    });
+    var yrL=baseLayout('Calendar-Year TWRR (%)',260,38);
+    yrL.barmode='group';yrL.yaxis.ticksuffix='%';yrL.yaxis.zerolinecolor='#94a3b8';
+    if(D.ym!==null&&D.ym!==undefined){
+      yrL.shapes=[hline(D.ym,'dash','#dc2626',1.2)];
+      yrL.annotations=[{
+        xref:'paper',x:1,yref:'y',y:D.ym,
+        text:'Mean '+(D.ym>=0?'+':'')+D.ym.toFixed(1)+'%',
+        showarrow:false,xanchor:'right',yanchor:'bottom',font:{size:10,color:'#dc2626'}
+      }];
+    }
+    Plotly.newPlot('doyaji-yearly-chart',yrT,yrL,CFG);
+    _charts.push('doyaji-yearly-chart');
+  }
+
+  if(D.rt&&document.getElementById('doyaji-rolling-chart')){
+    var rx=(D.rx||[]).map(function(i){return X[i];});
+    var rT=[];
+    D.s.forEach(function(st,si){
+      if(!st.rc||!st.rc.length)return;
+      var sx=st.rx?st.rx.map(function(i){return X[i];}):rx;
+      rT.push({
+        type:'scatter',mode:'lines',x:sx,y:st.rc,name:st.n,meta:{s:si,t:0},
+        showlegend:false,line:{color:st.c,width:1.7},
+        hovertemplate:'%{y:+.2f}%<extra>'+esc(st.n)+'</extra>'
+      });
+    });
+    var rL=baseLayout(D.rt,250,38);
+    rL.yaxis.ticksuffix='%';rL.yaxis.zerolinecolor='#94a3b8';rL.shapes=[hline(0)];
+    Plotly.newPlot('doyaji-rolling-chart',rT,rL,CFG);
+    _charts.push('doyaji-rolling-chart');_sync.push('doyaji-rolling-chart');
+  }
+
+  if(D.rr&&document.getElementById('doyaji-risk-return-chart')){
+    var maxV=D.rr[0],minC=D.rr[1],maxC=D.rr[2],rrT=[],ann=[];
+    [0.5,1.0,1.5].forEach(function(sh){
+      var ex=Math.min(maxV,maxC/sh),ey=ex*sh;
+      if(ex<=0.5)return;
+      rrT.push({
+        type:'scatter',mode:'lines',x:[0,ex],y:[0,ey],showlegend:false,
+        hoverinfo:'skip',line:{color:'#e2e8f0',width:1,dash:'dot'}
+      });
+      ann.push({
+        x:ex,y:ey,text:'Sharpe '+sh.toFixed(1),showarrow:false,
+        xanchor:'right',yanchor:'bottom',font:{size:9.5,color:'#94a3b8'}
+      });
+    });
+    D.s.forEach(function(st,si){
+      if(!st.rk)return;
+      rrT.push({
+        type:'scatter',mode:'markers+text',x:[st.rk[0]],y:[st.rk[1]],
+        name:st.n,meta:{s:si,t:0},showlegend:false,text:[st.n],
+        textposition:'top center',textfont:{size:10.5,color:'#1f2937'},
+        marker:{size:11,color:st.c,line:{color:'#fff',width:1.5}},
+        hovertemplate:st.rk[2]+'<extra></extra>'
+      });
+    });
+    var rrL=baseLayout('Risk vs. Return (Volatility vs. CAGR)',270,44);
+    rrL.hovermode='closest';rrL.annotations=ann;
+    rrL.xaxis.title={text:'Annualized Volatility (%)',font:{size:10.5,color:'#6b7280'}};
+    rrL.xaxis.ticksuffix='%';rrL.xaxis.range=[0,maxV];
+    rrL.yaxis.title={text:'CAGR (%)',font:{size:10.5,color:'#6b7280'}};
+    rrL.yaxis.ticksuffix='%';rrL.yaxis.range=[minC,maxC];
+    Plotly.newPlot('doyaji-risk-return-chart',rrT,rrL,CFG);
+    _charts.push('doyaji-risk-return-chart');
+  }
+
+  if(document.getElementById('doyaji-monthly-dist-chart')){
+    var op=D.s.length>1?0.65:0.85,mdT=[];
+    D.s.forEach(function(st,si){
+      if(!st.hm||!st.hm.z)return;
+      var mo=[];
+      st.hm.z.forEach(function(row){
+        row.forEach(function(v){if(v!==null)mo.push(v);});
+      });
+      if(!mo.length)return;
+      mdT.push({
+        type:'histogram',x:mo,name:st.n,meta:{s:si,t:0},
+        showlegend:false,nbinsx:24,opacity:op,
+        marker:{color:st.c,line:{color:'#fff',width:0.6}},
+        hovertemplate:'%{x:+.1f}%: %{y} mo<extra>'+esc(st.n)+'</extra>'
+      });
+    });
+    var mdL=baseLayout('Distribution of Monthly Returns (%)',230,38);
+    mdL.barmode='overlay';mdL.xaxis.ticksuffix='%';
+    mdL.yaxis.title={text:'Months',font:{size:10.5,color:'#6b7280'}};mdL.shapes=[vline(0)];
+    Plotly.newPlot('doyaji-monthly-dist-chart',mdT,mdL,CFG);
+    _charts.push('doyaji-monthly-dist-chart');
+  }
+
+  D.s.forEach(function(st,si){
+    if(!st.hm)return;
+    var cid='doyaji-hm-'+si;if(!document.getElementById(cid))return;
+    var z=st.hm.z;
+    var txt=z.map(function(row){
+      return row.map(function(v){return v===null?'':(v>=0?'+':'')+v.toFixed(1)+'%';});
+    });
+    var hmL=baseLayout('Monthly Returns (%) - '+st.n,Math.max(230,24*st.hm.y.length+96),28);
+    hmL.yaxis.autorange='reversed';hmL.yaxis.type='category';
+    hmL.yaxis.showgrid=false;hmL.xaxis.showgrid=false;
+    Plotly.newPlot(cid,[{
+      type:'heatmap',z:z,x:ML,y:st.hm.y,text:txt,texttemplate:'%{text}',textfont:{size:9.5},
+      zmid:0,xgap:1,ygap:1,colorscale:[[0,'#dc2626'],[0.5,'#f8fafc'],[1,'#16a34a']],
+      colorbar:{title:'%',len:0.82,thickness:12},
+      hovertemplate:'%{y}-%{x}: %{z:+.2f}%<extra></extra>'
+    }],hmL,CFG);
+  });
+
+  if(D.cr&&document.getElementById('doyaji-corr-chart')){
+    var ct=D.cr.t,cz=D.cr.z;
+    var ctxt=cz.map(function(row){return row.map(function(v){return v.toFixed(2);});});
+    var cL=baseLayout(D.cr.title,Math.max(290,38*ct.length+100),40);
+    cL.margin.l=64;cL.yaxis.autorange='reversed';
+    cL.yaxis.showgrid=false;cL.xaxis.showgrid=false;
+    Plotly.newPlot('doyaji-corr-chart',[{
+      type:'heatmap',z:cz,x:ct,y:ct,text:ctxt,texttemplate:'%{text}',textfont:{size:10},
+      zmin:-1,zmax:1,zmid:0,xgap:1,ygap:1,
+      colorscale:[[0,'#2b6cb0'],[0.5,'#f8fafc'],[1,'#dc2626']],
+      colorbar:{title:'r',thickness:12},
+      hovertemplate:'%{y} vs %{x}: %{z:.3f}<extra></extra>'
+    }],cL,CFG);
+  }
+  bindSync();
+}
+function setActive(btn){
+  btn.parentElement.querySelectorAll('button').forEach(function(b){b.classList.remove('active');});
+  btn.classList.add('active');
+}
+function applyVis(gd){
+  if(!gd||!gd.data)return;
+  var idxs=[],vis=[],leg=[];
+  gd.data.forEach(function(tr,i){
+    if(!tr.meta||tr.meta.s===undefined)return;
+    var on=!_hidden[tr.meta.s],show=tr.meta.t?(on&&_trades):on;
+    idxs.push(i);vis.push(show?true:false);leg.push(tr.meta.t?show:false);
+  });
+  if(idxs.length)Plotly.restyle(gd,{visible:vis,showlegend:leg},idxs);
+}
+window.doyajiScale=function(btn,mode){
+  setActive(btn);if(mode===_scale)return;
+  var isLog=mode==='log';
+  _scaleTargets.forEach(function(cfg){
+    var gd=document.getElementById(cfg.id);if(!gd||!gd.data)return;
+    var nextY=[],hover=[],idxs=[];
+    gd.data.forEach(function(tr,i){
+      idxs.push(i);
+      var m=tr.meta||{},st=D.s[m.s],raw=st&&m.yk?st[m.yk]:null;
+      var base=raw?(m.t?m.ti.map(function(di){return raw[di];}):raw):tr.y;
+      nextY.push(isLog?base.map(function(v){return Math.max(1e-6,1+v/100);}):base);
+      hover.push(
+        m.t?'%{text}<extra></extra>'
+        :(isLog?'%{y:.2f}x<extra>'+esc(tr.name)+'</extra>'
+          :'%{y:+.2f}%<extra>'+esc(tr.name)+'</extra>')
+      );
+    });
+    Plotly.restyle(gd,{y:nextY,hovertemplate:hover},idxs);
+    Plotly.relayout(gd,{
+      'yaxis.type':mode,'yaxis.ticksuffix':isLog?'x':'%',
+      'title.text':isLog?cfg.log:cfg.lin,'shapes[0].y0':isLog?1:0,'shapes[0].y1':isLog?1:0
+    });
+  });
+  _scale=mode;
+};
+window.doyajiTrades=function(btn,show){
+  setActive(btn);_trades=show;
+  _charts.forEach(function(id){applyVis(document.getElementById(id));});
+};
+window.doyajiToggleStrategy=function(idx){
+  var next=!_hidden[idx];_hidden[idx]=next;
+  document.querySelectorAll('[data-strategy-row="'+idx+'"]').forEach(function(row){
+    row.classList.toggle('off',next);row.setAttribute('aria-pressed',next?'false':'true');
+  });
+  _charts.forEach(function(id){applyVis(document.getElementById(id));});
+  document.querySelectorAll('[data-strategy-idx="'+idx+'"]').forEach(function(el){
+    el.style.display=next?'none':'';
+  });
+};
+function ensureLine(gd){
+  var svgs=gd.querySelectorAll('svg.main-svg');if(!svgs.length)return null;
+  var svg=svgs[svgs.length-1],line=svg.querySelector('line.doyaji-sync-line');
+  if(!line){
+    line=document.createElementNS('http://www.w3.org/2000/svg','line');
+    line.setAttribute('class','doyaji-sync-line');line.setAttribute('stroke','#64748b');
+    line.setAttribute('stroke-width','1');line.setAttribute('stroke-dasharray','4,3');
+    line.setAttribute('pointer-events','none');line.style.display='none';
+    svg.appendChild(line);
+  }
+  return line;
+}
+function hideSync(){
+  _sync.forEach(function(id){
+    var gd=document.getElementById(id);if(!gd)return;
+    gd.querySelectorAll('line.doyaji-sync-line').forEach(function(l){l.style.display='none';});
+  });
+}
+function showSync(srcId,xVal){
+  _sync.forEach(function(id){
+    var gd=document.getElementById(id);if(!gd||!gd._fullLayout)return;
+    var line=ensureLine(gd);if(!line)return;
+    if(id===srcId){line.style.display='none';return;}
+    var xa=gd._fullLayout.xaxis,ya=gd._fullLayout.yaxis;
+    if(!xa||!ya||typeof xa.d2p!=='function'){line.style.display='none';return;}
+    var px=xa.d2p(xVal);
+    if(!isFinite(px)||px<0||px>xa._length){line.style.display='none';return;}
+    var xPos=xa._offset+px;
+    line.setAttribute('x1',xPos);line.setAttribute('x2',xPos);
+    line.setAttribute('y1',ya._offset);line.setAttribute('y2',ya._offset+ya._length);
+    line.style.display='';
+  });
+}
+function bindSync(){
+  _sync.forEach(function(id){
+    var gd=document.getElementById(id);
+    if(!gd||typeof gd.on!=='function'||gd._doyajiSyncBound)return;
+    gd._doyajiSyncBound=true;
+    gd.on('plotly_hover',function(ev){
+      if(ev&&ev.points&&ev.points.length)showSync(id,ev.points[0].x);
+    });
+    gd.on('plotly_unhover',hideSync);
+    gd.on('plotly_relayout',hideSync);
+    gd.addEventListener('mouseleave',hideSync);
+  });
+}
+if(typeof Plotly!=='undefined'){renderAll();}
+else{window.addEventListener('load',function(){if(typeof Plotly!=='undefined')renderAll();});}
+})();
+"""
+
 
 def write_html_report(comparison: Comparison, output_path: Path) -> Path:
     """Write a standalone interactive Plotly HTML tear-sheet matching JSON analytics."""
-    go = import_chart_dep("plotly.graph_objects")
+    plotly_offline = import_chart_dep("plotly.offline")
+    plotly_version = str(getattr(plotly_offline, "get_plotlyjs_version", lambda: "3.0.1")())
     colors = {res.name: _color_for(idx) for idx, res in enumerate(comparison.results)}
 
-    charts_html = _build_charts_stack_html(comparison, colors, go)
+    charts_html = _build_charts_stack_html(comparison, colors, plotly_version=plotly_version)
     document = _build_html_document(comparison, colors, charts_html)
 
     dest = output_path.expanduser()
@@ -233,75 +617,308 @@ def _build_wide_body(
 def _build_charts_stack_html(
     comparison: Comparison,
     colors: dict[str, str],
-    go: Any,
+    *,
+    plotly_version: str,
 ) -> str:
-    returns_html, returns_trades = _build_returns_chart_html(comparison, colors, go)
-    vm_html, vm_trades = _build_vol_matched_chart_html(comparison, colors, go)
-    dd_html, dd_trades = _build_drawdown_chart_html(comparison, colors, go)
-    yearly_html = _build_yearly_chart_html(comparison, colors, go)
-    rolling_html = _build_rolling_cagr_chart_html(comparison, colors, go)
-    risk_html = _build_risk_return_chart_html(comparison, colors, go)
-    dist_html = _build_monthly_dist_chart_html(comparison, colors, go)
-
-    has_trades = bool(returns_trades or vm_trades or dd_trades)
-    scale_targets: list[tuple[str, str, str]] = [
-        (
-            "doyaji-returns-chart",
-            "Cumulative Returns (%)",
-            "Cumulative Returns (Log, 1x Base)",
-        )
-    ]
-    if vm_html:
-        scale_targets.append(
-            (
-                "doyaji-vol-matched-chart",
-                "Cumulative Returns (Volatility Matched)",
-                "Cumulative Returns (Volatility Matched, Log)",
-            )
-        )
-
-    sync_ids = ["doyaji-returns-chart"]
-    if vm_html:
-        sync_ids.append("doyaji-vol-matched-chart")
-    sync_ids.append("doyaji-drawdown-chart")
-    if rolling_html:
-        sync_ids.append("doyaji-rolling-chart")
-
-    chart_ids = ["doyaji-returns-chart"]
-    if vm_html:
-        chart_ids.append("doyaji-vol-matched-chart")
-    chart_ids.append("doyaji-drawdown-chart")
-    if yearly_html:
-        chart_ids.append("doyaji-yearly-chart")
-    if rolling_html:
-        chart_ids.append("doyaji-rolling-chart")
-    if risk_html:
-        chart_ids.append("doyaji-risk-return-chart")
-    if dist_html:
-        chart_ids.append("doyaji-monthly-dist-chart")
-
-    toolbar_html = _chart_toolbar_html(has_trades=has_trades)
-    script_html = _chart_script_html(scale_targets, chart_ids, sync_ids)
-
-    parts = [
-        toolbar_html,
-        _wrap_chart(returns_html),
-        _wrap_chart(vm_html),
-        _wrap_chart(dd_html),
-        _wrap_chart(yearly_html),
-        _wrap_chart(rolling_html),
-        _wrap_chart(risk_html),
-        _wrap_chart(dist_html),
-    ]
-    parts.extend(
-        _wrap_chart(block, strategy_idx=idx)
-        for idx, block in _build_monthly_heatmaps(comparison, go)
+    payload, sections = _build_chart_bundle(comparison, colors)
+    has_trades = any(bool(st.get("tr")) for st in payload["s"])
+    cdn_tag = (
+        f'<script charset="utf-8" src="https://cdn.plot.ly/plotly-{plotly_version}.min.js">'
+        "</script>"
     )
-    corr_block = _build_correlation_heatmap(comparison, go)
-    if corr_block:
-        parts.append(_wrap_chart(corr_block))
-    parts.append(script_html)
+    payload_json = msgspec.json.encode(payload).decode("utf-8").replace("</", "<\\/")
+    script_html = f"{cdn_tag}<script>window._DOYAJI={payload_json};{_REPORT_JS}</script>"
+
+    parts = [_chart_toolbar_html(has_trades=has_trades), *sections, script_html]
     return "".join(part for part in parts if part)
+
+
+def _build_chart_bundle(
+    comparison: Comparison,
+    colors: dict[str, str],
+) -> tuple[dict[str, Any], list[str]]:
+    results = comparison.results
+    base_dates = [p.date for p in results[0].series] if results and results[0].series else []
+    d0 = base_dates[0].isoformat() if base_dates else None
+    dt = [(d - base_dates[0]).days for d in base_dates] if base_dates else []
+    date_to_idx = {d: i for i, d in enumerate(base_dates)}
+
+    target_vol = _reference_volatility(comparison)
+    has_vm = len(results) >= 2 and target_vol > 0.0
+    years = sorted({y for r in results for y in r.summary.yearly})
+    rolling_years = _pick_rolling_chart_years(comparison)
+    has_risk = len(results) >= 2
+    has_dist = any(bool(r.summary.monthly) for r in results)
+
+    strat_entries: list[dict[str, Any]] = []
+    vm_summary_rows: list[tuple[str, ...]] = []
+    rolling_summary_rows: list[tuple[str, ...]] = []
+    rolling_indices: list[int] = []
+    shared_rx: list[int] | None = None
+    heatmap_cards: list[str] = []
+    trade_tickers: dict[str, int] = {}
+
+    for idx, res in enumerate(results):
+        color = colors[res.name]
+        ret_pcts = [_round_num((p.nav / 1000.0 - 1.0) * 100.0) for p in res.series]
+        dd_pcts = [_round_num(p.drawdown * 100.0) for p in res.series]
+        entry: dict[str, Any] = {
+            "n": res.name,
+            "c": color,
+            "r": ret_pcts,
+            "dd": dd_pcts,
+        }
+
+        if has_vm:
+            vm_pcts = _vol_matched_returns_pct(res, target_vol)
+            entry["vm"] = [_round_num(v) for v in vm_pcts]
+            vm_summary_rows.append(_vol_matched_summary_row(res, color, vm_pcts, target_vol))
+
+        if years:
+            entry["yr"] = [_round_num(res.summary.yearly.get(y, 0.0) * 100.0) for y in years]
+
+        if rolling_years is not None:
+            r_idxs, r_vals = _rolling_cagr_indexed(res, rolling_years, date_to_idx)
+            if r_idxs:
+                if shared_rx is None:
+                    shared_rx = r_idxs
+                elif r_idxs != shared_rx:
+                    entry["rx"] = r_idxs
+                entry["rc"] = [_round_num(v) for v in r_vals]
+                arr = np.asarray(r_vals, dtype=np.float64) / 100.0
+                rolling_indices.append(idx)
+                rolling_summary_rows.append(
+                    (
+                        _strategy_cell(res.name, color),
+                        html.escape(fmt_pct(float(np.min(arr)))),
+                        html.escape(fmt_pct(float(np.percentile(arr, 10)))),
+                        html.escape(fmt_pct(float(np.median(arr)))),
+                        html.escape(fmt_pct(float(np.max(arr)))),
+                        html.escape(_fmt_rate(float(np.mean(arr < 0.0)))),
+                    )
+                )
+
+        if has_risk:
+            s = res.summary
+            hover = (
+                f"<b>{html.escape(res.name)}</b><br>"
+                f"CAGR: {fmt_pct(s.cagr)}<br>"
+                f"Volatility: {_fmt_rate(s.volatility)}<br>"
+                f"MDD: {fmt_pct(s.mdd.depth)}<br>"
+                f"Sharpe: {s.sharpe:.2f} | Sortino: {s.sortino:.2f}"
+            )
+            entry["rk"] = [_round_num(s.volatility * 100.0), _round_num(s.cagr * 100.0), hover]
+
+        if res.summary.monthly:
+            hm_data = _monthly_heatmap_data(res)
+            entry["hm"] = hm_data
+            hm_card = f'<div id="doyaji-hm-{idx}"></div>' + _monthly_avg_summary_table(res)
+            heatmap_cards.append(_wrap_chart(hm_card, strategy_idx=idx))
+
+        compact_trades = _compact_trades(res.trades, date_to_idx, trade_tickers)
+        if compact_trades:
+            entry["tr"] = compact_trades
+
+        strat_entries.append(entry)
+
+    yearly_mean: float | None = None
+    if len(results) == 1 and results[0].summary.yearly:
+        vals = list(results[0].summary.yearly.values())
+        yearly_mean = round((sum(vals) / len(vals)) * 100.0, 2)
+
+    rr_bounds: list[float] | None = None
+    if has_risk:
+        vols = [r.summary.volatility * 100.0 for r in results]
+        cagrs = [r.summary.cagr * 100.0 for r in results]
+        rr_bounds = [
+            round(max(max(vols, default=10.0) * 1.18, 5.0), 2),
+            round(min(0.0, min(cagrs, default=0.0) * 1.15), 2),
+            round(max(max(cagrs, default=10.0) * 1.22, 5.0), 2),
+        ]
+
+    corr_data, corr_card = _build_correlation_bundle(comparison)
+    rolling_title = (
+        f"Rolling {rolling_years}-Year CAGR (%)"
+        if rolling_years is not None and rolling_summary_rows
+        else None
+    )
+
+    payload: dict[str, Any] = {
+        "d0": d0,
+        "dt": dt,
+        "tk": list(trade_tickers.keys()),
+        "s": strat_entries,
+        "vm": has_vm,
+        "yrs": years,
+        "ym": yearly_mean,
+        "rt": rolling_title,
+        "rx": shared_rx,
+        "rr": rr_bounds,
+        "cr": corr_data,
+    }
+
+    sections = _build_chart_cards(
+        comparison,
+        colors,
+        has_vm=has_vm,
+        vm_summary_rows=vm_summary_rows,
+        has_years=bool(years),
+        rolling_summary_rows=rolling_summary_rows,
+        rolling_indices=rolling_indices,
+        has_risk=has_risk,
+        has_dist=has_dist,
+        heatmap_cards=heatmap_cards,
+        corr_card=corr_card,
+    )
+    return payload, sections
+
+
+def _build_chart_cards(
+    comparison: Comparison,
+    colors: dict[str, str],
+    *,
+    has_vm: bool,
+    vm_summary_rows: Sequence[tuple[str, ...]],
+    has_years: bool,
+    rolling_summary_rows: Sequence[tuple[str, ...]],
+    rolling_indices: Sequence[int],
+    has_risk: bool,
+    has_dist: bool,
+    heatmap_cards: Sequence[str],
+    corr_card: str,
+) -> list[str]:
+    results = comparison.results
+    all_idxs = range(len(results))
+    cards: list[str] = []
+
+    returns_summary = _chart_summary_table(
+        ("Strategy", "Total Return", "CAGR", "TWRR", "XIRR", "Final Equity"),
+        [
+            (
+                _strategy_cell(r.name, colors[r.name]),
+                html.escape(fmt_pct(r.summary.total_return)),
+                html.escape(fmt_pct(r.summary.cagr)),
+                html.escape(fmt_pct(r.summary.twrr)),
+                html.escape(fmt_pct(r.summary.xirr)),
+                html.escape(f"{r.final_equity:,.0f}"),
+            )
+            for r in results
+        ],
+        strategy_indices=all_idxs,
+    )
+    cards.append(_wrap_chart('<div id="doyaji-returns-chart"></div>' + returns_summary))
+
+    if has_vm:
+        vm_summary = _chart_summary_table(
+            ("Strategy", "Raw Vol", "Target Vol", "Scale", "Matched Return", "Matched CAGR"),
+            vm_summary_rows,
+            strategy_indices=all_idxs,
+        )
+        cards.append(_wrap_chart('<div id="doyaji-vol-matched-chart"></div>' + vm_summary))
+
+    dd_summary = _chart_summary_table(
+        ("Strategy", "Max Drawdown", "Peak", "Recovery", "Avg DD", "Longest DD"),
+        [
+            (
+                _strategy_cell(r.name, colors[r.name]),
+                html.escape(fmt_pct(r.summary.mdd.depth)),
+                html.escape(r.summary.mdd.peak.isoformat()),
+                html.escape(
+                    f"{r.summary.mdd.recovery_days}d"
+                    if r.summary.mdd.recovery_days is not None
+                    else "Open"
+                ),
+                html.escape(fmt_pct(r.summary.avg_drawdown)),
+                html.escape(f"{r.summary.longest_drawdown_days}d"),
+            )
+            for r in results
+        ],
+        strategy_indices=all_idxs,
+    )
+    cards.append(_wrap_chart('<div id="doyaji-drawdown-chart"></div>' + dd_summary))
+
+    if has_years:
+        yearly_rows: list[tuple[str, ...]] = []
+        for res in results:
+            vals = list(res.summary.yearly.values())
+            avg_y = (sum(vals) / len(vals)) if vals else None
+            yearly_rows.append(
+                (
+                    _strategy_cell(res.name, colors[res.name]),
+                    html.escape(_fmt_rate(res.summary.yearly_win_rate)),
+                    html.escape(fmt_pct(res.summary.best_year)),
+                    html.escape(fmt_pct(res.summary.worst_year)),
+                    html.escape(fmt_pct(avg_y)),
+                )
+            )
+        yearly_summary = _chart_summary_table(
+            ("Strategy", "Win Years", "Best Year", "Worst Year", "Avg Yearly"),
+            yearly_rows,
+            strategy_indices=all_idxs,
+        )
+        cards.append(_wrap_chart('<div id="doyaji-yearly-chart"></div>' + yearly_summary))
+
+    if rolling_summary_rows:
+        rolling_summary = _chart_summary_table(
+            ("Strategy", "Min CAGR", "P10 CAGR", "Median CAGR", "Max CAGR", "Loss Prob"),
+            rolling_summary_rows,
+            strategy_indices=rolling_indices,
+        )
+        cards.append(_wrap_chart('<div id="doyaji-rolling-chart"></div>' + rolling_summary))
+
+    if has_risk:
+        risk_summary = _chart_summary_table(
+            ("Strategy", "CAGR", "Volatility", "Sharpe", "Sortino", "Calmar"),
+            [
+                (
+                    _strategy_cell(r.name, colors[r.name]),
+                    html.escape(fmt_pct(r.summary.cagr)),
+                    html.escape(_fmt_rate(r.summary.volatility)),
+                    html.escape(f"{r.summary.sharpe:.2f}"),
+                    html.escape(f"{r.summary.sortino:.2f}"),
+                    html.escape(fmt_num(r.summary.calmar)),
+                )
+                for r in results
+            ],
+            strategy_indices=all_idxs,
+        )
+        cards.append(_wrap_chart('<div id="doyaji-risk-return-chart"></div>' + risk_summary))
+
+    if has_dist:
+        dist_rows: list[tuple[str, ...]] = []
+        for res in results:
+            vals = list(res.summary.monthly.values())
+            avg_m = (sum(vals) / len(vals)) if vals else None
+            dist_rows.append(
+                (
+                    _strategy_cell(res.name, colors[res.name]),
+                    html.escape(_fmt_rate(res.summary.monthly_win_rate)),
+                    html.escape(fmt_pct(res.summary.best_month)),
+                    html.escape(fmt_pct(res.summary.worst_month)),
+                    html.escape(fmt_pct(avg_m)),
+                    html.escape(fmt_num(res.summary.skew)),
+                    html.escape(fmt_num(res.summary.kurtosis)),
+                )
+            )
+        dist_summary = _chart_summary_table(
+            (
+                "Strategy",
+                "Win Months",
+                "Best Month",
+                "Worst Month",
+                "Avg Monthly",
+                "Skew",
+                "Kurtosis",
+            ),
+            dist_rows,
+            strategy_indices=all_idxs,
+        )
+        cards.append(_wrap_chart('<div id="doyaji-monthly-dist-chart"></div>' + dist_summary))
+
+    cards.extend(heatmap_cards)
+    if corr_card:
+        cards.append(corr_card)
+    return cards
 
 
 def _chart_toolbar_html(*, has_trades: bool) -> str:
@@ -330,237 +947,37 @@ def _chart_toolbar_html(*, has_trades: bool) -> str:
     )
 
 
-def _chart_script_html(
-    scale_targets: Sequence[tuple[str, str, str]],
-    chart_ids: Sequence[str],
-    sync_ids: Sequence[str],
-) -> str:
-    scale_js = ",".join(
-        f"{{id:'{cid}',lin:'<b>{lin}</b>',log:'<b>{log}</b>'}}" for cid, lin, log in scale_targets
-    )
-    charts_js = ",".join(f"'{cid}'" for cid in chart_ids)
-    sync_js = ",".join(f"'{cid}'" for cid in sync_ids)
-    return (
-        "<script>"
-        f"var _doyajiScaleTargets=[{scale_js}];"
-        f"var _doyajiChartIds=[{charts_js}];"
-        f"var _doyajiSyncIds=[{sync_js}];"
-        "var _doyajiPctCache={},_doyajiScaleMode='linear',"
-        "_doyajiShowTrades=false,_doyajiHidden={};"
-        "function _doyajiActive(btn){"
-        "btn.parentElement.querySelectorAll('button').forEach(b=>b.classList.remove('active'));"
-        "btn.classList.add('active');}"
-        "function _doyajiApplyVisibility(gd){"
-        "if(!gd||!gd.data)return;"
-        "var idxs=[],vis=[],leg=[];"
-        "gd.data.forEach(function(tr,i){"
-        "if(!tr.meta||tr.meta.s===undefined)return;"
-        "var on=!_doyajiHidden[tr.meta.s];"
-        "var show=tr.meta.t?(on&&_doyajiShowTrades):on;"
-        "idxs.push(i);vis.push(show?true:false);leg.push(tr.meta.t?show:false);"
-        "});"
-        "if(idxs.length)Plotly.restyle(gd,{visible:vis,showlegend:leg},idxs);}"
-        "function doyajiScale(btn,mode){_doyajiActive(btn);"
-        "if(mode===_doyajiScaleMode)return;"
-        "var isLog=mode==='log';"
-        "_doyajiScaleTargets.forEach(function(cfg){"
-        "var gd=document.getElementById(cfg.id);if(!gd)return;"
-        "if(!_doyajiPctCache[cfg.id]){_doyajiPctCache[cfg.id]=gd.data.map(t=>Array.from(t.y||[]));}"
-        "var base=_doyajiPctCache[cfg.id];"
-        "var nextY=isLog?base.map(arr=>arr.map(v=>Math.max(1e-6,1+v/100))):base;"
-        "var indices=gd.data.map((_,i)=>i);"
-        "var hover=gd.data.map(t=>t.mode==='markers'?'%{text}<extra></extra>':"
-        "(isLog?'%{y:.2f}x<extra>'+t.name+'</extra>':'%{y:+.2f}%<extra>'+t.name+'</extra>'));"
-        "Plotly.restyle(gd,{y:nextY,hovertemplate:hover},indices);"
-        "Plotly.relayout(gd,{'yaxis.type':mode,'yaxis.ticksuffix':isLog?'x':'%',"
-        "'title.text':isLog?cfg.log:cfg.lin,'shapes[0].y0':isLog?1:0,'shapes[0].y1':isLog?1:0});"
-        "});_doyajiScaleMode=mode;}"
-        "function doyajiTrades(btn,show){_doyajiActive(btn);"
-        "_doyajiShowTrades=show;"
-        "_doyajiChartIds.forEach(function(id){"
-        "_doyajiApplyVisibility(document.getElementById(id));});}"
-        "function doyajiToggleStrategy(idx){"
-        "var nextHidden=!_doyajiHidden[idx];"
-        "_doyajiHidden[idx]=nextHidden;"
-        "document.querySelectorAll('[data-strategy-row=\"'+idx+'\"]').forEach(function(row){"
-        "row.classList.toggle('off',nextHidden);"
-        "row.setAttribute('aria-pressed',nextHidden?'false':'true');});"
-        "_doyajiChartIds.forEach(function(id){"
-        "_doyajiApplyVisibility(document.getElementById(id));});"
-        "document.querySelectorAll('[data-strategy-idx=\"'+idx+'\"]').forEach(function(el){"
-        "el.style.display=nextHidden?'none':'';});}"
-        "function _doyajiEnsureLine(gd){"
-        "var svgs=gd.querySelectorAll('svg.main-svg');"
-        "if(!svgs.length)return null;"
-        "var svg=svgs[svgs.length-1];"
-        "var line=svg.querySelector('line.doyaji-sync-line');"
-        "if(!line){"
-        "line=document.createElementNS('http://www.w3.org/2000/svg','line');"
-        "line.setAttribute('class','doyaji-sync-line');"
-        "line.setAttribute('stroke','#64748b');"
-        "line.setAttribute('stroke-width','1');"
-        "line.setAttribute('stroke-dasharray','4,3');"
-        "line.setAttribute('pointer-events','none');"
-        "line.style.display='none';"
-        "svg.appendChild(line);}"
-        "return line;}"
-        "function _doyajiHideSyncLines(){"
-        "_doyajiSyncIds.forEach(function(id){"
-        "var gd=document.getElementById(id);if(!gd)return;"
-        "gd.querySelectorAll('line.doyaji-sync-line').forEach(function(l){l.style.display='none';});"
-        "});}"
-        "function _doyajiShowSyncLines(srcId,xVal){"
-        "_doyajiSyncIds.forEach(function(id){"
-        "var gd=document.getElementById(id);if(!gd||!gd._fullLayout)return;"
-        "var line=_doyajiEnsureLine(gd);if(!line)return;"
-        "if(id===srcId){line.style.display='none';return;}"
-        "var xa=gd._fullLayout.xaxis,ya=gd._fullLayout.yaxis;"
-        "if(!xa||!ya||typeof xa.d2p!=='function'){line.style.display='none';return;}"
-        "var px=xa.d2p(xVal);"
-        "if(!isFinite(px)||px<0||px>xa._length){line.style.display='none';return;}"
-        "var xPos=xa._offset+px;"
-        "line.setAttribute('x1',xPos);line.setAttribute('x2',xPos);"
-        "line.setAttribute('y1',ya._offset);line.setAttribute('y2',ya._offset+ya._length);"
-        "line.style.display='';});}"
-        "(function _doyajiInitSync(tries){"
-        "var ready=true;"
-        "_doyajiSyncIds.forEach(function(id){"
-        "var gd=document.getElementById(id);"
-        "if(!gd||typeof gd.on!=='function'){ready=false;return;}"
-        "if(gd._doyajiSyncBound)return;"
-        "gd._doyajiSyncBound=true;"
-        "gd.on('plotly_hover',function(ev){"
-        "if(!ev||!ev.points||!ev.points.length)return;"
-        "_doyajiShowSyncLines(id,ev.points[0].x);});"
-        "gd.on('plotly_unhover',_doyajiHideSyncLines);"
-        "gd.on('plotly_relayout',_doyajiHideSyncLines);"
-        "gd.addEventListener('mouseleave',_doyajiHideSyncLines);"
-        "});"
-        "if(!ready&&tries<40)setTimeout(function(){_doyajiInitSync(tries+1);},100);"
-        "})(0);"
-        "</script>"
-    )
+def _compact_trades(
+    trades: Sequence[Trade],
+    date_to_idx: dict[datetime.date, int],
+    ticker_ids: dict[str, int],
+) -> list[list[Any]]:
+    by_date: dict[datetime.date, list[Trade]] = {}
+    for trade in trades:
+        if trade.date in date_to_idx:
+            by_date.setdefault(trade.date, []).append(trade)
 
-
-def _build_returns_chart_html(
-    comparison: Comparison,
-    colors: dict[str, str],
-    go: Any,
-) -> tuple[str, list[int]]:
-    fig = go.Figure()
-    for idx, res in enumerate(comparison.results):
-        color = colors[res.name]
-        fig.add_trace(
-            go.Scatter(
-                x=[p.date.isoformat() for p in res.series],
-                y=[(p.nav / 1000.0 - 1.0) * 100.0 for p in res.series],
-                mode="lines",
-                name=res.name,
-                meta={"s": idx, "t": 0},
-                showlegend=False,
-                line={"color": color, "width": 1.8},
-                hovertemplate="%{y:+.2f}%<extra>" + html.escape(res.name) + "</extra>",
+    compact: list[list[Any]] = []
+    for trade_date in sorted(by_date):
+        day_trades = by_date[trade_date]
+        sides = {t.side for t in day_trades}
+        kind = "rebalance" if len(sides) > 1 else next(iter(sides))
+        legs: list[list[Any]] = []
+        for t in day_trades[:6]:
+            tid = ticker_ids.setdefault(t.ticker, len(ticker_ids))
+            legs.append(
+                [
+                    tid,
+                    _round_num(t.shares),
+                    _round_num(t.price),
+                    1 if t.side == "sell" else 0,
+                ]
             )
-        )
-
-    trade_indices = _add_trade_marker_traces(
-        fig,
-        comparison.results,
-        go,
-        y_by_date=lambda res: {p.date: (p.nav / 1000.0 - 1.0) * 100.0 for p in res.series},
-    )
-
-    fig.add_hline(y=0.0, line_width=1, line_dash="dot", line_color="#94a3b8")
-
-    layout = _base_layout("Cumulative Returns (%)", height=330, bottom=30)
-    layout["yaxis"]["ticksuffix"] = "%"
-    fig.update_layout(**layout)
-    chart_html = str(
-        fig.to_html(
-            include_plotlyjs="cdn",
-            full_html=False,
-            div_id="doyaji-returns-chart",
-            config=_PLOT_CONFIG,
-        )
-    )
-    summary_html = _chart_summary_table(
-        ("Strategy", "Total Return", "CAGR", "TWRR", "XIRR", "Final Equity"),
-        [
-            (
-                _strategy_cell(r.name, colors[r.name]),
-                html.escape(fmt_pct(r.summary.total_return)),
-                html.escape(fmt_pct(r.summary.cagr)),
-                html.escape(fmt_pct(r.summary.twrr)),
-                html.escape(fmt_pct(r.summary.xirr)),
-                html.escape(f"{r.final_equity:,.0f}"),
-            )
-            for r in comparison.results
-        ],
-        strategy_indices=range(len(comparison.results)),
-    )
-    return chart_html + summary_html, trade_indices
-
-
-def _build_vol_matched_chart_html(
-    comparison: Comparison,
-    colors: dict[str, str],
-    go: Any,
-) -> tuple[str, list[int]]:
-    target_vol = _reference_volatility(comparison)
-    if len(comparison.results) < 2 or target_vol <= 0.0:
-        return "", []
-
-    vm_series: dict[str, list[float]] = {}
-    fig = go.Figure()
-    for idx, res in enumerate(comparison.results):
-        color = colors[res.name]
-        ys = _vol_matched_returns_pct(res, target_vol)
-        vm_series[res.name] = ys
-        fig.add_trace(
-            go.Scatter(
-                x=[p.date.isoformat() for p in res.series],
-                y=ys,
-                mode="lines",
-                name=res.name,
-                meta={"s": idx, "t": 0},
-                showlegend=False,
-                line={"color": color, "width": 1.8},
-                hovertemplate="%{y:+.2f}%<extra>" + html.escape(res.name) + "</extra>",
-            )
-        )
-
-    trade_indices = _add_trade_marker_traces(
-        fig,
-        comparison.results,
-        go,
-        y_by_date=lambda res: {
-            p.date: y for p, y in zip(res.series, vm_series[res.name], strict=True)
-        },
-    )
-
-    fig.add_hline(y=0.0, line_width=1, line_dash="dot", line_color="#94a3b8")
-
-    layout = _base_layout("Cumulative Returns (Volatility Matched)", height=280, bottom=30)
-    layout["yaxis"]["ticksuffix"] = "%"
-    fig.update_layout(**layout)
-    chart_html = str(
-        fig.to_html(
-            include_plotlyjs=False,
-            full_html=False,
-            div_id="doyaji-vol-matched-chart",
-            config=_PLOT_CONFIG,
-        )
-    )
-    summary_rows = [
-        _vol_matched_summary_row(res, colors[res.name], vm_series[res.name], target_vol)
-        for res in comparison.results
-    ]
-    summary_html = _chart_summary_table(
-        ("Strategy", "Raw Vol", "Target Vol", "Scale", "Matched Return", "Matched CAGR"),
-        summary_rows,
-        strategy_indices=range(len(comparison.results)),
-    )
-    return chart_html + summary_html, trade_indices
+        entry: list[Any] = [date_to_idx[trade_date], _KIND_TO_ID[kind], legs]
+        if len(day_trades) > 6:
+            entry.append(len(day_trades) - 6)
+        compact.append(entry)
+    return compact
 
 
 def _vol_matched_summary_row(
@@ -610,405 +1027,6 @@ def _vol_matched_returns_pct(res: Result, target_vol: float) -> list[float]:
     return out
 
 
-def _build_risk_return_chart_html(
-    comparison: Comparison,
-    colors: dict[str, str],
-    go: Any,
-) -> str:
-    if len(comparison.results) < 2:
-        return ""
-
-    vols = [r.summary.volatility * 100.0 for r in comparison.results]
-    cagrs = [r.summary.cagr * 100.0 for r in comparison.results]
-    max_vol = max(max(vols, default=10.0) * 1.18, 5.0)
-    min_cagr = min(0.0, min(cagrs, default=0.0) * 1.15)
-    max_cagr = max(max(cagrs, default=10.0) * 1.22, 5.0)
-
-    fig = go.Figure()
-    for sharpe in (0.5, 1.0, 1.5):
-        end_x = min(max_vol, max_cagr / sharpe) if sharpe > 0 else max_vol
-        end_y = end_x * sharpe
-        if end_x <= 0.5:
-            continue
-        fig.add_trace(
-            go.Scatter(
-                x=[0.0, end_x],
-                y=[0.0, end_y],
-                mode="lines",
-                line={"color": "#e2e8f0", "width": 1, "dash": "dot"},
-                showlegend=False,
-                hoverinfo="skip",
-            )
-        )
-        fig.add_annotation(
-            x=end_x,
-            y=end_y,
-            text=f"Sharpe {sharpe:.1f}",
-            showarrow=False,
-            xanchor="right",
-            yanchor="bottom",
-            font={"size": 9.5, "color": "#94a3b8"},
-        )
-
-    for idx, res in enumerate(comparison.results):
-        s = res.summary
-        color = colors[res.name]
-        hover = (
-            f"<b>{html.escape(res.name)}</b><br>"
-            f"CAGR: {fmt_pct(s.cagr)}<br>"
-            f"Volatility: {_fmt_rate(s.volatility)}<br>"
-            f"MDD: {fmt_pct(s.mdd.depth)}<br>"
-            f"Sharpe: {s.sharpe:.2f} | Sortino: {s.sortino:.2f}"
-        )
-        fig.add_trace(
-            go.Scatter(
-                x=[s.volatility * 100.0],
-                y=[s.cagr * 100.0],
-                mode="markers+text",
-                name=res.name,
-                meta={"s": idx, "t": 0},
-                showlegend=False,
-                text=[res.name],
-                textposition="top center",
-                textfont={"size": 10.5, "color": "#1f2937"},
-                marker={
-                    "size": 11,
-                    "color": color,
-                    "line": {"color": "#ffffff", "width": 1.5},
-                },
-                hovertemplate=hover + "<extra></extra>",
-            )
-        )
-
-    layout = _base_layout("Risk vs. Return (Volatility vs. CAGR)", height=270, bottom=44)
-    layout["hovermode"] = "closest"
-    layout["xaxis"]["title"] = {
-        "text": "Annualized Volatility (%)",
-        "font": {"size": 10.5, "color": "#6b7280"},
-    }
-    layout["xaxis"]["ticksuffix"] = "%"
-    layout["xaxis"]["range"] = [0.0, max_vol]
-    layout["yaxis"]["title"] = {"text": "CAGR (%)", "font": {"size": 10.5, "color": "#6b7280"}}
-    layout["yaxis"]["ticksuffix"] = "%"
-    layout["yaxis"]["range"] = [min_cagr, max_cagr]
-    fig.update_layout(**layout)
-    chart_html = str(
-        fig.to_html(
-            include_plotlyjs=False,
-            full_html=False,
-            div_id="doyaji-risk-return-chart",
-            config=_PLOT_CONFIG,
-        )
-    )
-    summary_html = _chart_summary_table(
-        ("Strategy", "CAGR", "Volatility", "Sharpe", "Sortino", "Calmar"),
-        [
-            (
-                _strategy_cell(r.name, colors[r.name]),
-                html.escape(fmt_pct(r.summary.cagr)),
-                html.escape(_fmt_rate(r.summary.volatility)),
-                html.escape(f"{r.summary.sharpe:.2f}"),
-                html.escape(f"{r.summary.sortino:.2f}"),
-                html.escape(fmt_num(r.summary.calmar)),
-            )
-            for r in comparison.results
-        ],
-        strategy_indices=range(len(comparison.results)),
-    )
-    return chart_html + summary_html
-
-
-def _add_trade_marker_traces(
-    fig: Any,
-    results: Sequence[Result],
-    go: Any,
-    *,
-    y_by_date: Callable[[Result], dict[datetime.date, float]],
-) -> list[int]:
-    trade_indices: list[int] = []
-    multi = len(results) > 1
-
-    for idx, res in enumerate(results):
-        if not res.trades:
-            continue
-        grouped = _group_trades_by_kind(res.name, res.trades, y_by_date(res))
-        for kind in ("buy", "sell", "rebalance"):
-            xs, ys, texts = grouped[kind]
-            if not xs:
-                continue
-            label, symbol, marker_color, size = _TRADE_STYLES[kind]
-            trace_name = f"{label} ({res.name})" if multi else label
-            fig.add_trace(
-                go.Scatter(
-                    x=xs,
-                    y=ys,
-                    mode="markers",
-                    name=trace_name,
-                    meta={"s": idx, "t": 1},
-                    legendgroup=f"trades-{kind}",
-                    showlegend=False,
-                    visible=False,
-                    text=texts,
-                    hovertemplate="%{text}<extra></extra>",
-                    marker={
-                        "symbol": symbol,
-                        "size": size,
-                        "color": marker_color,
-                        "line": {"color": "#ffffff", "width": 0.7},
-                    },
-                )
-            )
-            trade_indices.append(len(fig.data) - 1)
-
-    return trade_indices
-
-
-def _group_trades_by_kind(
-    strategy_name: str,
-    trades: Sequence[Trade],
-    nav_by_date: dict[datetime.date, float],
-) -> dict[str, tuple[list[str], list[float], list[str]]]:
-    by_date: dict[datetime.date, list[Trade]] = {}
-    for trade in trades:
-        if trade.date in nav_by_date:
-            by_date.setdefault(trade.date, []).append(trade)
-
-    buckets: dict[str, tuple[list[str], list[float], list[str]]] = {
-        "buy": ([], [], []),
-        "sell": ([], [], []),
-        "rebalance": ([], [], []),
-    }
-    for trade_date in sorted(by_date):
-        day_trades = by_date[trade_date]
-        sides = {t.side for t in day_trades}
-        kind = "rebalance" if len(sides) > 1 else next(iter(sides))
-        xs, ys, texts = buckets[kind]
-        xs.append(trade_date.isoformat())
-        ys.append(nav_by_date[trade_date])
-        texts.append(_format_trade_hover(strategy_name, trade_date, kind, day_trades))
-
-    return buckets
-
-
-def _format_trade_hover(
-    strategy_name: str,
-    trade_date: datetime.date,
-    kind: str,
-    day_trades: Sequence[Trade],
-) -> str:
-    label = _TRADE_STYLES[kind][0]
-    header = f"<b>{html.escape(strategy_name)} - {label} ({trade_date.isoformat()})</b>"
-    lines = [
-        f"{t.side.upper()} {t.shares:,.2f} {html.escape(t.ticker)} @ {t.price:,.2f}"
-        for t in day_trades[:6]
-    ]
-    if len(day_trades) > 6:
-        lines.append(f"... (+{len(day_trades) - 6} more)")
-    return header + "<br>" + "<br>".join(lines)
-
-
-def _build_drawdown_chart_html(
-    comparison: Comparison,
-    colors: dict[str, str],
-    go: Any,
-) -> tuple[str, list[int]]:
-    fig = go.Figure()
-    for idx, res in enumerate(comparison.results):
-        color = colors[res.name]
-        fig.add_trace(
-            go.Scatter(
-                x=[p.date.isoformat() for p in res.series],
-                y=[p.drawdown * 100.0 for p in res.series],
-                mode="lines",
-                fill="tozeroy",
-                fillcolor=_hex_to_rgba(color, 0.14),
-                line={"color": color, "width": 1.4},
-                name=res.name,
-                meta={"s": idx, "t": 0},
-                showlegend=False,
-                hovertemplate="%{y:.2f}%<extra>" + html.escape(res.name) + "</extra>",
-            )
-        )
-
-    trade_indices = _add_trade_marker_traces(
-        fig,
-        comparison.results,
-        go,
-        y_by_date=lambda res: {p.date: p.drawdown * 100.0 for p in res.series},
-    )
-
-    layout = _base_layout("Underwater Drawdown (%)", height=235)
-    layout["yaxis"]["ticksuffix"] = "%"
-    layout["yaxis"]["zerolinecolor"] = "#94a3b8"
-    fig.update_layout(**layout)
-    chart_html = str(
-        fig.to_html(
-            include_plotlyjs=False,
-            full_html=False,
-            div_id="doyaji-drawdown-chart",
-            config=_PLOT_CONFIG,
-        )
-    )
-    summary_html = _chart_summary_table(
-        ("Strategy", "Max Drawdown", "Peak", "Recovery", "Avg DD", "Longest DD"),
-        [
-            (
-                _strategy_cell(r.name, colors[r.name]),
-                html.escape(fmt_pct(r.summary.mdd.depth)),
-                html.escape(r.summary.mdd.peak.isoformat()),
-                html.escape(
-                    f"{r.summary.mdd.recovery_days}d"
-                    if r.summary.mdd.recovery_days is not None
-                    else "Open"
-                ),
-                html.escape(fmt_pct(r.summary.avg_drawdown)),
-                html.escape(f"{r.summary.longest_drawdown_days}d"),
-            )
-            for r in comparison.results
-        ],
-        strategy_indices=range(len(comparison.results)),
-    )
-    return chart_html + summary_html, trade_indices
-
-
-def _build_yearly_chart_html(
-    comparison: Comparison,
-    colors: dict[str, str],
-    go: Any,
-) -> str:
-    years = sorted({y for r in comparison.results for y in r.summary.yearly})
-    if not years:
-        return ""
-
-    fig = go.Figure()
-    for idx, res in enumerate(comparison.results):
-        color = colors[res.name]
-        fig.add_trace(
-            go.Bar(
-                x=years,
-                y=[res.summary.yearly.get(y, 0.0) * 100.0 for y in years],
-                name=res.name,
-                meta={"s": idx, "t": 0},
-                showlegend=False,
-                marker={"color": color},
-                hovertemplate="%{y:+.2f}%<extra>" + html.escape(res.name) + "</extra>",
-            )
-        )
-
-    if len(comparison.results) == 1:
-        vals = list(comparison.results[0].summary.yearly.values())
-        if vals:
-            mean_pct = (sum(vals) / len(vals)) * 100.0
-            fig.add_hline(
-                y=mean_pct,
-                line_width=1.2,
-                line_dash="dash",
-                line_color="#dc2626",
-                annotation_text=f"Mean {mean_pct:+.1f}%",
-                annotation_position="top right",
-                annotation_font={"size": 10, "color": "#dc2626"},
-            )
-
-    layout = _base_layout("Calendar-Year TWRR (%)", height=260)
-    layout["barmode"] = "group"
-    layout["yaxis"]["ticksuffix"] = "%"
-    layout["yaxis"]["zerolinecolor"] = "#94a3b8"
-    fig.update_layout(**layout)
-    chart_html = str(
-        fig.to_html(
-            include_plotlyjs=False,
-            full_html=False,
-            div_id="doyaji-yearly-chart",
-            config=_PLOT_CONFIG,
-        )
-    )
-    summary_rows: list[tuple[str, ...]] = []
-    for res in comparison.results:
-        vals = list(res.summary.yearly.values())
-        avg_y = (sum(vals) / len(vals)) if vals else None
-        summary_rows.append(
-            (
-                _strategy_cell(res.name, colors[res.name]),
-                html.escape(_fmt_rate(res.summary.yearly_win_rate)),
-                html.escape(fmt_pct(res.summary.best_year)),
-                html.escape(fmt_pct(res.summary.worst_year)),
-                html.escape(fmt_pct(avg_y)),
-            )
-        )
-    summary_html = _chart_summary_table(
-        ("Strategy", "Win Years", "Best Year", "Worst Year", "Avg Yearly"),
-        summary_rows,
-        strategy_indices=range(len(comparison.results)),
-    )
-    return chart_html + summary_html
-
-
-def _build_rolling_cagr_chart_html(
-    comparison: Comparison,
-    colors: dict[str, str],
-    go: Any,
-) -> str:
-    years = _pick_rolling_chart_years(comparison)
-    if years is None:
-        return ""
-
-    fig = go.Figure()
-    summary_rows: list[tuple[str, ...]] = []
-    summary_indices: list[int] = []
-    for idx, res in enumerate(comparison.results):
-        xs, ys = _rolling_cagr_series(res, years)
-        if not xs:
-            continue
-        color = colors[res.name]
-        fig.add_trace(
-            go.Scatter(
-                x=xs,
-                y=ys,
-                mode="lines",
-                name=res.name,
-                meta={"s": idx, "t": 0},
-                showlegend=False,
-                line={"color": color, "width": 1.7},
-                hovertemplate="%{y:+.2f}%<extra>" + html.escape(res.name) + "</extra>",
-            )
-        )
-        arr = np.asarray(ys, dtype=np.float64) / 100.0
-        summary_indices.append(idx)
-        summary_rows.append(
-            (
-                _strategy_cell(res.name, color),
-                html.escape(fmt_pct(float(np.min(arr)))),
-                html.escape(fmt_pct(float(np.percentile(arr, 10)))),
-                html.escape(fmt_pct(float(np.median(arr)))),
-                html.escape(fmt_pct(float(np.max(arr)))),
-                html.escape(_fmt_rate(float(np.mean(arr < 0.0)))),
-            )
-        )
-
-    if not summary_rows:
-        return ""
-
-    fig.add_hline(y=0.0, line_width=1, line_dash="dot", line_color="#94a3b8")
-    layout = _base_layout(f"Rolling {years}-Year CAGR (%)", height=250)
-    layout["yaxis"]["ticksuffix"] = "%"
-    layout["yaxis"]["zerolinecolor"] = "#94a3b8"
-    fig.update_layout(**layout)
-    chart_html = str(
-        fig.to_html(
-            include_plotlyjs=False,
-            full_html=False,
-            div_id="doyaji-rolling-chart",
-            config=_PLOT_CONFIG,
-        )
-    )
-    summary_html = _chart_summary_table(
-        ("Strategy", "Min CAGR", "P10 CAGR", "Median CAGR", "Max CAGR", "Loss Prob"),
-        summary_rows,
-        strategy_indices=summary_indices,
-    )
-    return chart_html + summary_html
-
-
 def _pick_rolling_chart_years(comparison: Comparison) -> int | None:
     configured = sorted({rs.years for r in comparison.results for rs in r.summary.rolling.values()})
     if 3 in configured:
@@ -1022,12 +1040,16 @@ def _pick_rolling_chart_years(comparison: Comparison) -> int | None:
     return None
 
 
-def _rolling_cagr_series(res: Result, years: int) -> tuple[list[str], list[float]]:
+def _rolling_cagr_indexed(
+    res: Result,
+    years: int,
+    date_to_idx: dict[datetime.date, int],
+) -> tuple[list[int], list[float]]:
     if len(res.series) < 2:
         return [], []
     dates = [p.date for p in res.series]
     navs = [p.nav for p in res.series]
-    xs: list[str] = []
+    idxs: list[int] = []
     ys: list[float] = []
     n = len(dates)
 
@@ -1039,9 +1061,9 @@ def _rolling_cagr_series(res: Result, years: int) -> tuple[list[str], list[float
         days = (dates[j] - dates[i]).days
         if days > 0 and navs[i] > 0.0 and navs[j] > 0.0:
             cagr = (navs[j] / navs[i]) ** (365.0 / days) - 1.0
-            xs.append(dates[j].isoformat())
+            idxs.append(date_to_idx.get(dates[j], j))
             ys.append(cagr * 100.0)
-    return xs, ys
+    return idxs, ys
 
 
 def _shift_years(day: datetime.date, years: int) -> datetime.date:
@@ -1051,124 +1073,16 @@ def _shift_years(day: datetime.date, years: int) -> datetime.date:
         return day.replace(year=day.year + years, day=28)
 
 
-def _build_monthly_dist_chart_html(
-    comparison: Comparison,
-    colors: dict[str, str],
-    go: Any,
-) -> str:
-    has_data = any(bool(r.summary.monthly) for r in comparison.results)
-    if not has_data:
-        return ""
-
-    fig = go.Figure()
-    for idx, res in enumerate(comparison.results):
-        vals = [v * 100.0 for v in res.summary.monthly.values()]
-        if not vals:
-            continue
-        color = colors[res.name]
-        fig.add_trace(
-            go.Histogram(
-                x=vals,
-                name=res.name,
-                meta={"s": idx, "t": 0},
-                showlegend=False,
-                nbinsx=24,
-                opacity=0.65 if len(comparison.results) > 1 else 0.85,
-                marker={"color": color, "line": {"color": "#ffffff", "width": 0.6}},
-                hovertemplate="%{x:+.1f}%: %{y} mo<extra>" + html.escape(res.name) + "</extra>",
-            )
-        )
-
-    fig.add_vline(x=0.0, line_width=1, line_dash="dot", line_color="#94a3b8")
-    layout = _base_layout("Distribution of Monthly Returns (%)", height=230)
-    layout["barmode"] = "overlay"
-    layout["xaxis"]["ticksuffix"] = "%"
-    layout["yaxis"]["title"] = {"text": "Months", "font": {"size": 10.5, "color": "#6b7280"}}
-    fig.update_layout(**layout)
-    chart_html = str(
-        fig.to_html(
-            include_plotlyjs=False,
-            full_html=False,
-            div_id="doyaji-monthly-dist-chart",
-            config=_PLOT_CONFIG,
-        )
-    )
-    summary_rows: list[tuple[str, ...]] = []
-    for res in comparison.results:
-        vals = list(res.summary.monthly.values())
-        avg_m = (sum(vals) / len(vals)) if vals else None
-        summary_rows.append(
-            (
-                _strategy_cell(res.name, colors[res.name]),
-                html.escape(_fmt_rate(res.summary.monthly_win_rate)),
-                html.escape(fmt_pct(res.summary.best_month)),
-                html.escape(fmt_pct(res.summary.worst_month)),
-                html.escape(fmt_pct(avg_m)),
-                html.escape(fmt_num(res.summary.skew)),
-                html.escape(fmt_num(res.summary.kurtosis)),
-            )
-        )
-    summary_html = _chart_summary_table(
-        ("Strategy", "Win Months", "Best Month", "Worst Month", "Avg Monthly", "Skew", "Kurtosis"),
-        summary_rows,
-        strategy_indices=range(len(comparison.results)),
-    )
-    return chart_html + summary_html
-
-
-def _build_monthly_heatmaps(comparison: Comparison, go: Any) -> list[tuple[int, str]]:
-    blocks: list[tuple[int, str]] = []
-    for idx, res in enumerate(comparison.results):
-        if not res.summary.monthly:
-            continue
-        years = sorted({int(k[:4]) for k in res.summary.monthly})
-        z_rows: list[list[float | None]] = []
-        text_rows: list[list[str]] = []
-
-        for year in years:
-            z_row: list[float | None] = []
-            text_row: list[str] = []
-            for month in range(1, 13):
-                val = res.summary.monthly.get(f"{year:04d}-{month:02d}")
-                if val is None:
-                    z_row.append(None)
-                    text_row.append("")
-                else:
-                    pct = val * 100.0
-                    z_row.append(round(pct, 2))
-                    text_row.append(f"{pct:+.1f}%")
-            z_rows.append(z_row)
-            text_rows.append(text_row)
-
-        fig = go.Figure(
-            data=go.Heatmap(
-                z=z_rows,
-                x=list(_MONTH_LABELS),
-                y=[str(y) for y in years],
-                text=text_rows,
-                texttemplate="%{text}",
-                textfont={"size": 9.5},
-                zmid=0.0,
-                xgap=1,
-                ygap=1,
-                colorscale=[[0.0, "#dc2626"], [0.5, "#f8fafc"], [1.0, "#16a34a"]],
-                colorbar={"title": "%", "len": 0.82, "thickness": 12},
-                hovertemplate="%{y}-%{x}: %{z:+.2f}%<extra></extra>",
-            )
-        )
-        layout = _base_layout(
-            f"Monthly Returns (%) - {res.name}",
-            height=max(230, 24 * len(years) + 96),
-            bottom=28,
-        )
-        layout["yaxis"]["autorange"] = "reversed"
-        layout["yaxis"]["type"] = "category"
-        layout["yaxis"]["showgrid"] = False
-        layout["xaxis"]["showgrid"] = False
-        fig.update_layout(**layout)
-        chart_html = str(fig.to_html(include_plotlyjs=False, full_html=False, config=_PLOT_CONFIG))
-        blocks.append((idx, chart_html + _monthly_avg_summary_table(res)))
-    return blocks
+def _monthly_heatmap_data(res: Result) -> dict[str, Any]:
+    years = sorted({int(k[:4]) for k in res.summary.monthly})
+    z_rows: list[list[int | float | None]] = []
+    for year in years:
+        z_row: list[int | float | None] = []
+        for month in range(1, 13):
+            val = res.summary.monthly.get(f"{year:04d}-{month:02d}")
+            z_row.append(None if val is None else _round_num(val * 100.0))
+        z_rows.append(z_row)
+    return {"y": [str(y) for y in years], "z": z_rows}
 
 
 def _monthly_avg_summary_table(res: Result) -> str:
@@ -1181,71 +1095,43 @@ def _monthly_avg_summary_table(res: Result) -> str:
     return _chart_summary_table(("Month", *_MONTH_LABELS), [tuple(avgs)])
 
 
-def _build_correlation_heatmap(comparison: Comparison, go: Any) -> str:
+def _build_correlation_bundle(comparison: Comparison) -> tuple[dict[str, Any] | None, str]:
     corr = comparison.correlations
     if len(corr) < 2:
-        return ""
+        return None, ""
 
     tickers = list(corr.keys())
-    z = [[corr[r][c] for c in tickers] for r in tickers]
-    text = [[f"{corr[r][c]:.2f}" for c in tickers] for r in tickers]
-
-    fig = go.Figure(
-        data=go.Heatmap(
-            z=z,
-            x=tickers,
-            y=tickers,
-            text=text,
-            texttemplate="%{text}",
-            textfont={"size": 10},
-            zmin=-1.0,
-            zmax=1.0,
-            zmid=0.0,
-            xgap=1,
-            ygap=1,
-            colorscale=[[0.0, "#2b6cb0"], [0.5, "#f8fafc"], [1.0, "#dc2626"]],
-            colorbar={"title": "r", "thickness": 12},
-            hovertemplate="%{y} vs %{x}: %{z:.3f}<extra></extra>",
-        )
-    )
+    z = [[_round_num(corr[r][c], 3) for c in tickers] for r in tickers]
     bar_freq = _comparison_bar_frequency(comparison)
     corr_title = (
         f"Asset {_bar_freq_adjective(bar_freq)} Return Correlation Matrix"
         if bar_freq in {"daily", "weekly", "monthly"}
         else "Asset Return Correlation Matrix"
     )
-    layout = _base_layout(
-        corr_title,
-        height=max(290, 38 * len(tickers) + 100),
-        bottom=40,
-    )
-    layout["margin"]["l"] = 64
-    layout["yaxis"]["autorange"] = "reversed"
-    layout["yaxis"]["showgrid"] = False
-    layout["xaxis"]["showgrid"] = False
-    fig.update_layout(**layout)
-    chart_html = str(fig.to_html(include_plotlyjs=False, full_html=False, config=_PLOT_CONFIG))
+    data = {"t": tickers, "z": z, "title": corr_title}
+
     pairs = [
         (corr[tickers[i]][tickers[j]], f"{tickers[i]} / {tickers[j]}")
         for i in range(len(tickers))
         for j in range(i + 1, len(tickers))
     ]
-    if not pairs:
-        return chart_html
-    lowest_val, lowest_pair = min(pairs, key=lambda p: p[0])
-    highest_val, highest_pair = max(pairs, key=lambda p: p[0])
-    avg_corr = sum(p[0] for p in pairs) / len(pairs)
-    summary_html = _chart_summary_table(
-        ("Lowest Pair", "Highest Pair", "Average Pairwise r"),
-        [
-            (
-                html.escape(f"{lowest_pair} ({lowest_val:.2f})"),
-                html.escape(f"{highest_pair} ({highest_val:.2f})"),
-                html.escape(f"{avg_corr:.2f}"),
-            )
-        ],
-    )
-    return chart_html + summary_html
+    summary_html = ""
+    if pairs:
+        lowest_val, lowest_pair = min(pairs, key=lambda p: p[0])
+        highest_val, highest_pair = max(pairs, key=lambda p: p[0])
+        avg_corr = sum(p[0] for p in pairs) / len(pairs)
+        summary_html = _chart_summary_table(
+            ("Lowest Pair", "Highest Pair", "Average Pairwise r"),
+            [
+                (
+                    html.escape(f"{lowest_pair} ({lowest_val:.2f})"),
+                    html.escape(f"{highest_pair} ({highest_val:.2f})"),
+                    html.escape(f"{avg_corr:.2f}"),
+                )
+            ],
+        )
+    card = _wrap_chart('<div id="doyaji-corr-chart"></div>' + summary_html)
+    return data, card
 
 
 def _build_sidebar_metrics_table(comparison: Comparison, colors: dict[str, str]) -> str:
@@ -1584,67 +1470,15 @@ def _build_top_drawdowns_table(comparison: Comparison) -> str:
     )
 
 
-def _base_layout(title: str, *, height: int, bottom: int = 38) -> dict[str, Any]:
-    return {
-        "title": {
-            "text": f"<b>{title}</b>",
-            "x": 0.0,
-            "xanchor": "left",
-            "font": {"size": 13, "color": "#111827"},
-        },
-        "height": height,
-        "paper_bgcolor": "#ffffff",
-        "plot_bgcolor": "#ffffff",
-        "hovermode": "x unified",
-        "hoverlabel": {
-            "bgcolor": "#ffffff",
-            "bordercolor": "#d1d5db",
-            "font": {"size": 11, "color": "#111827"},
-        },
-        "font": {
-            "family": "system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
-            "size": 11,
-            "color": "#4b5563",
-        },
-        "margin": {"l": 52, "r": 16, "t": 36, "b": bottom},
-        "legend": {
-            "orientation": "h",
-            "yanchor": "bottom",
-            "y": 1.02,
-            "xanchor": "right",
-            "x": 1.0,
-            "bgcolor": "rgba(255,255,255,0.85)",
-            "font": {"size": 11, "color": "#374151"},
-        },
-        "xaxis": {
-            "showgrid": True,
-            "gridcolor": "#eef1f5",
-            "gridwidth": 1,
-            "showline": False,
-            "zeroline": False,
-            "tickfont": {"size": 10.5, "color": "#6b7280"},
-        },
-        "yaxis": {
-            "showgrid": True,
-            "gridcolor": "#eef1f5",
-            "gridwidth": 1,
-            "showline": False,
-            "zeroline": True,
-            "zerolinecolor": "#cbd5e1",
-            "zerolinewidth": 1,
-            "tickfont": {"size": 10.5, "color": "#6b7280"},
-        },
-    }
+def _round_num(value: float, digits: int = 2) -> int | float:
+    rounded = round(float(value), digits)
+    if rounded == 0.0:
+        return 0
+    return int(rounded) if rounded.is_integer() else rounded
 
 
 def _color_for(index: int) -> str:
     return _PALETTE[index % len(_PALETTE)]
-
-
-def _hex_to_rgba(hex_color: str, alpha: float) -> str:
-    stripped = hex_color.lstrip("#")
-    r, g, b = int(stripped[0:2], 16), int(stripped[2:4], 16), int(stripped[4:6], 16)
-    return f"rgba({r},{g},{b},{alpha:.2f})"
 
 
 def _swatch_html(color: str) -> str:
