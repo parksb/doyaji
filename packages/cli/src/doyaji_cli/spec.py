@@ -194,11 +194,14 @@ def parse_asset_currencies(raw: Sequence[str] | None) -> dict[str, str]:
 
 def _split_label(raw: str) -> tuple[str | None, str]:
     text = raw.strip()
-    if "=" not in text:
+    if "=" not in text or Path(text).is_file():
         return None, text
     head, tail = text.split("=", 1)
-    if head.strip() and tail.strip() and ":" not in head and "/" not in head:
-        return head.strip(), tail.strip()
+    label, target = head.strip(), tail.strip()
+    if not label or not target or ":" in label:
+        return None, text
+    if "/" not in label or ":" in target or _is_toml_target(target) or _is_python_target(target):
+        return label, target
     return None, text
 
 

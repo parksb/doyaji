@@ -82,7 +82,7 @@ def test_cli_run_and_compare_json_compact_offline(tmp_path: Path) -> None:
     cmp_res = _run_cli(
         [
             "compare",
-            "bal=VOO:60,VGIT:40",
+            "60/40 Bal=VOO:60,VGIT:40",
             "eq=VOO:100",
             "--start",
             "2020-01-02",
@@ -95,7 +95,7 @@ def test_cli_run_and_compare_json_compact_offline(tmp_path: Path) -> None:
     )
     assert cmp_res.returncode == 0, cmp_res.stderr
     cmp_data = json.loads(cmp_res.stdout)
-    assert [r["name"] for r in cmp_data["results"]] == ["bal", "eq"]
+    assert [r["name"] for r in cmp_data["results"]] == ["60/40 Bal", "eq"]
     assert cmp_data["results"][1]["summary"]["cagr"] > cmp_data["results"][0]["summary"]["cagr"]
 
 
