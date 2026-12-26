@@ -42,8 +42,13 @@ doyaji run "VOO:60,VGIT:40" --start 2015-01-01 --benchmark SPY --rolling 3,5
 # TOML configuration
 doyaji run examples/all_weather.toml --currency KRW --real
 
-# Custom Python strategy
-doyaji run examples/halloween.py:Halloween --start 2020-01-01 --integer
+# Custom Python strategy with next-bar execution and T-bill risk-free rate
+doyaji run examples/halloween.py:Halloween --start 2020-01-01 --integer \
+  --execution next_close --rf FRED:DTB3 --cash-yield rf
+
+# Multi-currency portfolio in KRW with cross-currency proxy and shared trading days
+doyaji run "IVV:50,136340.KS:50" --start 2015-01-01 --currency KRW \
+  --capital 50000000 --calendar intersection
 ```
 
 ### Compare strategies
@@ -80,9 +85,9 @@ doyaji compare "100_0=VOO:100" "80_20=VOO:80,VGIT:20" "60_40=VOO:60,VGIT:40" "40
 
 Both HTML and JSON outputs include:
 
-- **Returns & ratios**: total return, CAGR, TWRR, XIRR, Modified Dietz, Sharpe, Sortino, and Calmar
-- **Risk & benchmark**: MDD with recovery duration, top-5 drawdown episodes, volatility, daily VaR/CVaR (95%), monthly win rate, beta, correlation, alpha, tracking error, and information ratio
-- **Distributions**: calendar-year and monthly returns, rolling N-year return statistics, asset correlation matrix, and execution metadata (weights, rebalancing, fees, turnover, and data provenance)
+- **Returns & ratios**: total return, CAGR, TWRR, XIRR, Modified Dietz, Sharpe, Sortino, and Calmar (with automatic daily, weekly, or monthly annualization and optional `--rf` / `--real` adjustments)
+- **Risk & benchmark**: MDD with recovery duration, top-5 drawdown episodes, volatility, VaR/CVaR (95%), win rates, profit factor, skew/kurtosis, beta, correlation, alpha, capture ratios, tracking error, and information ratio
+- **Distributions & interactivity**: calendar-year and monthly returns, rolling N-year return statistics, asset correlation matrix, synchronized hover crosshairs, click-to-toggle strategy rows, and execution metadata (weights, rebalancing, fill mode, fees, turnover, warnings, and data provenance)
 
 ## Writing Strategies
 

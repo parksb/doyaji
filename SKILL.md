@@ -36,10 +36,13 @@ doyaji cache update VOO VGIT SPY --start 2015-01-01 --json
 
 ## Key Flags
 
-- `--offline`: Cache-only mode (returns structured `CACHE_MISS` JSON error on stderr if missing).
-- `--rebalance none|monthly|quarterly|yearly`, `--drift-band 0.05`, `--monthly-add 1000`, `--fee-bps 5`, `--integer`.
-- `--proxy GLDM=GLD,GC=F`, `--currency KRW`, `--real`, `--csv-dir ./data`.
+- `--offline`: Cache-only mode (returns structured `CACHE_MISS` JSON error on stderr if missing). Local `--csv-dir` files bypass the SQLite cache and work offline directly.
+- `--rebalance none|monthly|quarterly|yearly`, `--drift-band 0.05`, `--monthly-add 1000`, `--fee-bps 5`, `--slippage-bps 5`, `--integer`.
+- `--execution close|next_close`, `--warmup 200`: Defer tactical fills to next bar's close and pre-load lookback history prior to `--start`.
+- `--rf 4%|FRED:DTB3|SHY`, `--cash-yield rf|4%|SHY`: Constant or time-varying risk-free rate and idle cash interest (automatically CPI-deflated when `--real` is set).
+- `--proxy GLDM=GLD,GC=F`, `--currency KRW`, `--asset-currency TICKER=CCY`, `--real`, `--csv-dir ./data`: Per-asset currency normalization (including cross-currency proxies and built-in FRED long-term FX fallbacks such as `KRW=X -> FRED:DEXKOUS`) with `--capital` and `--monthly-add` in the reporting currency.
+- `--frequency auto|daily|weekly|monthly|quarterly|yearly`, `--calendar union|intersection|benchmark`: Automatic frequency detection for monthly/weekly/daily annualization and multi-exchange calendar alignment.
 - `--plot` (terminal chart) and `--html report.html` (standalone interactive report).
 - `--normalize`: Auto-normalize inline or TOML weights to sum to `1.0`.
-- `--include series,trades`: Opt in to full daily equity/NAV arrays or trade logs.
+- `--include series,trades`: Opt in to full equity/NAV arrays or trade logs.
 - Exit codes: `0` success, `1` runtime/cache error, `2` usage/validation error. Errors go to `stderr` as `{"error": {"code", "message", "hint"}}` in `--json` mode.
