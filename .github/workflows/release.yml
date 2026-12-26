@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true
       - run: uv python install 3.13
@@ -41,7 +41,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
       - run: uv build --package doyaji-core --out-dir dist
       - run: uv build --package doyaji-cli --out-dir dist
       - uses: actions/upload-artifact@v7
@@ -61,7 +61,7 @@ jobs:
         with:
           name: pypi-dist
           path: dist
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: false
       - run: uv publish --check-url https://pypi.org/simple dist/doyaji_core-*
@@ -78,7 +78,7 @@ jobs:
         with:
           name: pypi-dist
           path: dist
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: false
       - run: uv publish --check-url https://pypi.org/simple dist/doyaji_cli-*
@@ -95,7 +95,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
       - run: uv python install 3.13
       - name: Build offline macOS wheelhouse tarball
         run: |
