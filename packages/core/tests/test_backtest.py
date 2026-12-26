@@ -453,3 +453,55 @@ def test_real_backtest_deflates_risk_free_rate_without_double_counting_inflation
 
     assert real.summary.cagr < nom.summary.cagr
     assert real.summary.sharpe == pytest.approx(nom.summary.sharpe, abs=0.02)
+
+
+def test_allocation_instance_is_reusable_across_multiple_runs() -> None:
+    frame = _synthetic_frame(120)
+    early_frame = PriceFrame(
+        dates=frame.dates[:50],
+        tickers=frame.tickers,
+        prices=frame.prices[:50],
+    )
+    later_frame = PriceFrame(
+        dates=frame.dates[60:],
+        tickers=frame.tickers,
+        prices=frame.prices[60:],
+    )
+    bh = doyaji.buy_and_hold({"VOO": 1.0})
+
+    res1 = doyaji.run(bh, prices=early_frame, initial_capital=10_000.0)
+    res2 = doyaji.run(bh, prices=early_frame, initial_capital=10_000.0)
+    res3 = doyaji.run(bh, prices=later_frame, initial_capital=10_000.0)
+
+    assert res1.final_equity == pytest.approx(res2.final_equity)
+    assert len(res2.trades) == 1
+    assert len(res3.trades) == 1
+    assert res3.summary.time_in_market == pytest.approx(1.0)
+
+
+def test_next_close_buy_caps_shares_on_overnight_gap_up() -> None:
+    dates = (date(2024, 1, 2), date(2024, 1, 3), date(2024, 1, 4))
+    prices = np.array([[100.0], [110.0], [115.0]], dtype=np.float64)
+    frame = PriceFrame(dates=dates, tickers=("VOO",), prices=prices)
+
+    class AllInOnce:
+        tickers = ("VOO",)
+
+        def on_bar(self, ctx: doyaji.Context) -> None:
+            if len(ctx.history("VOO")) == 1:
+                shares = int(ctx.account.cash // ctx.price("VOO"))
+                if shares > 0:
+                    ctx.buy("VOO", shares)
+
+    res = doyaji.run(
+        AllInOnce(),
+        prices=frame,
+        initial_capital=1_000.0,
+        fractional=False,
+        execution="next_close",
+    )
+
+    assert len(res.trades) == 1
+    assert res.trades[0].date == date(2024, 1, 3)
+    assert res.trades[0].shares == 9.0
+    assert res.final_equity == pytest.approx(9.0 * 115.0 + 10.0)

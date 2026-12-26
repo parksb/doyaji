@@ -69,19 +69,29 @@ class Allocation:
         self._initialized = False
 
     def on_bar(self, ctx: Context) -> None:
+        fresh_run = (
+            not self._initialized
+            or (self._last_date is not None and ctx.date <= self._last_date)
+            or (len(ctx.account) == 0 and ctx.account.trade_count == 0)
+        )
+        if fresh_run:
+            self._last_date = None
+            self._initialized = False
+
+        actual_weights = ctx.account.weights(ctx.prices()) if self.drift_band is not None else {}
         should_rebalance = not self._initialized or _should_rebalance(
             self._last_date,
             ctx.date,
             self.rebalance,
             self.drift_band,
             self.weights,
-            ctx.account.weights(ctx.prices()),
+            actual_weights,
         )
 
         if should_rebalance:
             ctx.rebalance(self.weights)
             self._initialized = True
-        elif _deposited_on(ctx.account, ctx.date):
+        elif ctx.account.has_deposit_on(ctx.date):
             ctx.invest_cash(self.weights)
 
         self._last_date = ctx.date
@@ -208,15 +218,6 @@ class _CallableStrategy:
         target = self._fn(ctx)
         if target is not None:
             ctx.rebalance(target)
-
-
-def _deposited_on(account: Account, day: datetime.date) -> bool:
-    for cf in reversed(account.cashflows):
-        if cf.date < day:
-            return False
-        if cf.date == day and cf.amount > 0:
-            return True
-    return False
 
 
 def _should_rebalance(

@@ -273,7 +273,10 @@ class _BarContext:
         filled: list[Trade] = []
         for kind, target, shares in queued:
             if kind == "buy" and isinstance(target, str):
-                filled.append(self._account.buy(target, self.price(target), shares, on=self.date))
+                fill_price = self.price(target)
+                qty = min(shares, self._account.max_affordable_shares(fill_price))
+                if qty > 1e-9:
+                    filled.append(self._account.buy(target, fill_price, qty, on=self.date))
             elif kind == "sell" and isinstance(target, str):
                 filled.append(self._account.sell(target, self.price(target), shares, on=self.date))
             elif kind == "rebalance" and isinstance(target, dict):

@@ -46,8 +46,29 @@ class Account:
         return tuple(self._trades)
 
     @property
+    def trade_count(self) -> int:
+        return len(self._trades)
+
+    @property
     def cashflows(self) -> tuple[Cashflow, ...]:
         return tuple(self._cashflows)
+
+    def has_deposit_on(self, day: date) -> bool:
+        """Return True if a positive cash deposit was recorded on day."""
+        for cf in reversed(self._cashflows):
+            if cf.date < day:
+                return False
+            if cf.date == day and cf.amount > 0:
+                return True
+        return False
+
+    def max_affordable_shares(self, price: float) -> float:
+        """Return the maximum share quantity purchasable at price with current cash."""
+        if price <= 0 or not math.isfinite(price) or self._cash <= _DUST:
+            return 0.0
+        unit_cost = price * (1.0 + self._slippage_rate) * (1.0 + self._fee_rate)
+        raw = self._cash / unit_cost
+        return raw if self._fractional else float(math.floor(raw))
 
     def deposit(self, amount: float, *, on: date) -> None:
         """Add cash to the account and record an inflow for XIRR/Dietz tracking."""
