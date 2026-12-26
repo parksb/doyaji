@@ -207,6 +207,7 @@ def _render_comparison_tables(comparison: Comparison, *, use_rich: bool) -> None
 
     _render_yearly_section(comparison, use_rich=use_rich)
     _render_rolling_section(comparison, use_rich=use_rich)
+    _emit_warnings(comparison)
 
 
 def _summary_headers(has_benchmark: bool) -> tuple[str, ...]:
@@ -271,6 +272,19 @@ def _render_rolling_section(comparison: Comparison, *, use_rich: bool) -> None:
         _render_rich_table("Rolling Risk", headers, rows)
     else:
         _render_plain_table("Rolling Risk", headers, rows)
+
+
+def _emit_warnings(comparison: Comparison) -> None:
+    multi = len(comparison.results) > 1
+    seen: set[tuple[str, str]] = set()
+    for res in comparison.results:
+        for warn in res.warnings:
+            key = (res.name, warn) if multi else ("", warn)
+            if key in seen:
+                continue
+            seen.add(key)
+            prefix = f"warning ({res.name}): " if multi else "warning: "
+            sys.stderr.write(f"{prefix}{warn}\n")
 
 
 def _render_rich_table(

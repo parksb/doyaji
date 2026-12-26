@@ -5,9 +5,12 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from cyclopts import Parameter
+
+if TYPE_CHECKING:
+    from doyaji.models import Contribution
 
 _STARTER_TOML = """name = "global_60_40"
 start = "2015-01-01"
@@ -95,6 +98,7 @@ def exec_run(target: str, opts: ScenarioOptions) -> None:
     extra_tickers = parse_tickers(opts.tickers)
     proxy_map = parse_proxies(opts.proxy)
     asset_ccy_map = parse_asset_currencies(opts.asset_currency)
+    contribution = _build_contribution(opts.monthly_add)
     label, scenario = parse_scenario(
         target,
         normalize=opts.normalize,
@@ -133,6 +137,7 @@ def exec_run(target: str, opts: ScenarioOptions) -> None:
         slippage_bps=opts.slippage_bps,
         execution=opts.execution,
         cash_yield=opts.cash_yield,
+        contribution=contribution,
         benchmark=opts.benchmark,
         currency=opts.currency,
         asset_currencies=asset_ccy_map or None,
@@ -190,6 +195,7 @@ def exec_compare(targets: tuple[str, ...], opts: ScenarioOptions) -> None:
     extra_tickers = parse_tickers(opts.tickers)
     proxy_map = parse_proxies(opts.proxy)
     asset_ccy_map = parse_asset_currencies(opts.asset_currency)
+    contribution = _build_contribution(opts.monthly_add)
     scenarios = {}
     for raw in targets:
         label, scenario = parse_scenario(
@@ -232,6 +238,7 @@ def exec_compare(targets: tuple[str, ...], opts: ScenarioOptions) -> None:
         slippage_bps=opts.slippage_bps,
         execution=opts.execution,
         cash_yield=opts.cash_yield,
+        contribution=contribution,
         benchmark=opts.benchmark,
         currency=opts.currency,
         asset_currencies=asset_ccy_map or None,
@@ -274,7 +281,7 @@ def exec_sweep(
 ) -> None:
     """Execute the `doyaji sweep` command."""
     from doyaji.backtest import sweep as run_sweep
-    from doyaji.models import Cadence, Contribution, DoyajiError, Rebalance
+    from doyaji.models import DoyajiError, Rebalance
     from doyaji_cli.render import emit_comparison
     from doyaji_cli.spec import (
         parse_asset_currencies,
@@ -298,11 +305,7 @@ def exec_sweep(
             hint="Use comma-separated values from: none, monthly, quarterly, yearly.",
         ) from err
 
-    contribution = (
-        Contribution(amount=opts.monthly_add, cadence=Cadence.MONTHLY)
-        if opts.monthly_add is not None and opts.monthly_add != 0
-        else None
-    )
+    contribution = _build_contribution(opts.monthly_add)
     include_series, include_trades = parse_include(opts.include)
     comparison = run_sweep(
         ticker_list,
@@ -405,6 +408,14 @@ def exec_cache_update(
         emit_json({"updated": list(frame.tickers), "rows": len(frame)})
     else:
         sys.stdout.write(f"Updated {len(frame.tickers)} tickers ({len(frame)} trading days).\n")
+
+
+def _build_contribution(monthly_add: float | None) -> Contribution | None:
+    if monthly_add is None or monthly_add == 0:
+        return None
+    from doyaji.models import Cadence, Contribution
+
+    return Contribution(amount=monthly_add, cadence=Cadence.MONTHLY)
 
 
 def _unique_label(label: str, existing: Mapping[str, object]) -> str:

@@ -627,3 +627,79 @@ def test_cli_multicurrency_asset_currency_and_calendar_flags(tmp_path: Path) -> 
     assert payload["end"] == "2024-01-04"
     expected_twrr = 0.5 * (1.10 * 1.10 - 1.0) + 0.5 * (1.10 - 1.0)
     assert abs(payload["summary"]["twrr"] - expected_twrr) < 1e-4
+
+
+def test_cli_monthly_add_applies_to_python_and_composite_and_emits_terminal_warnings(
+    tmp_path: Path,
+) -> None:
+    _seed_cache(tmp_path)
+    strat_file = tmp_path / "hold.py"
+    strat_file.write_text(
+        "def hold_voo(ctx):\n"
+        "    if len(ctx.history('VOO')) == 1:\n"
+        "        return {'VOO': 1.0}\n"
+        "    return None\n",
+        encoding="utf-8",
+    )
+    comp_path = tmp_path / "comp.toml"
+    comp_path.write_text(
+        'name = "comp"\nrebalance = "none"\n\n[sleeves.core]\nweight = 1.0\ntarget = "VOO:100"\n',
+        encoding="utf-8",
+    )
+
+    py_res = _run_cli(
+        [
+            "run",
+            f"{strat_file}:hold_voo",
+            "--tickers",
+            "VOO",
+            "--start",
+            "2020-01-02",
+            "--end",
+            "2020-07-02",
+            "--monthly-add",
+            "1000",
+            "--offline",
+            "--json",
+        ],
+        cache_dir=tmp_path,
+    )
+    assert py_res.returncode == 0, py_res.stderr
+    assert json.loads(py_res.stdout)["net_contributed"] > 100_000.0
+
+    comp_res = _run_cli(
+        [
+            "run",
+            str(comp_path),
+            "--start",
+            "2020-01-02",
+            "--end",
+            "2020-07-02",
+            "--monthly-add",
+            "1000",
+            "--offline",
+            "--json",
+        ],
+        cache_dir=tmp_path,
+    )
+    assert comp_res.returncode == 0, comp_res.stderr
+    assert json.loads(comp_res.stdout)["net_contributed"] > 100_000.0
+
+    warn_res = _run_cli(
+        [
+            "run",
+            "VOO:100",
+            "--start",
+            "2020-01-02",
+            "--end",
+            "2020-06-02",
+            "--warmup",
+            "50",
+            "--offline",
+            "--no-color",
+        ],
+        cache_dir=tmp_path,
+    )
+    assert warn_res.returncode == 0
+    assert "warning:" in warn_res.stderr
+    assert "Insufficient warmup" in warn_res.stderr
