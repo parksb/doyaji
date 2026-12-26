@@ -258,9 +258,11 @@ class _BarContext:
         self._index = 0
         self._ticker_col = {ticker: i for i, ticker in enumerate(frame.tickers)}
         self._pending: list[tuple[str, str | dict[str, float], float]] = []
+        self._cached_prices: dict[str, float] | None = None
 
     def advance(self, index: int) -> None:
         self._index = index
+        self._cached_prices = None
 
     def flush_pending(self) -> list[Trade]:
         if not self._pending:
@@ -297,8 +299,12 @@ class _BarContext:
         return float(self._frame.prices[self._index, col])
 
     def prices(self) -> dict[str, float]:
-        row = self._frame.prices[self._index]
-        return {ticker: float(row[col]) for ticker, col in self._ticker_col.items()}
+        if self._cached_prices is None:
+            row = self._frame.prices[self._index]
+            self._cached_prices = {
+                ticker: float(row[col]) for ticker, col in self._ticker_col.items()
+            }
+        return self._cached_prices
 
     def history(self, ticker: str, window: int | None = None) -> NDArray[np.float64]:
         col = self._column(ticker)
