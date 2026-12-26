@@ -293,8 +293,11 @@ def _compute_xirr(
     final_equity: float,
     cashflows: Sequence[Cashflow],
 ) -> float | None:
-    if (end - start).days <= 0 or initial_capital <= 0 or final_equity <= 0:
+    total_days = (end - start).days
+    if total_days <= 0 or initial_capital <= 0 or final_equity <= 0:
         return None
+    if not cashflows:
+        return _annualize(final_equity / initial_capital, total_days)
 
     cf_dates = [start]
     cf_amounts = [-float(initial_capital)]
